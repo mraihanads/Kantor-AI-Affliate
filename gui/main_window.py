@@ -26,7 +26,8 @@ from gui.pages.dashboard_page import DashboardPage
 from gui.pages.google_page import GooglePage
 from gui.pages.products_page import ProductsPage
 from gui.pages.session_page import SessionPage
-from gui.theme import ThemeManager, format_pill_stylesheet
+from gui.pages.settings_page import SettingsPage
+from gui.theme import ThemeManager, ThemeMode, format_pill_stylesheet
 from services.collector_service import CollectorService
 from services.config_service import ConfigService
 from services.google_service import GoogleService
@@ -302,16 +303,27 @@ class MainWindow(QMainWindow):
         )
         self.google_page.google_changed.connect(self._on_google_changed)
 
+        self.settings_page = SettingsPage(
+            config_service=self.config_service,
+            session_service=self.session_service,
+            google_service=self.google_service,
+            theme_mode=self.theme_manager.mode,
+            collector_busy_fn=lambda: self.collector_page.is_collecting,
+            parent=self.page_stack,
+        )
+        self.settings_page.navigate_requested.connect(self.navigate_to)
+        self.settings_page.theme_change_requested.connect(
+            lambda mode: self.apply_theme_mode(mode, persist=False)  # type: ignore[arg-type]
+        )
+        self.settings_page.settings_saved.connect(self._on_settings_saved)
+
         initial_pages: dict[str, QWidget] = {
             "dashboard": self.dashboard_page,
             "collector": self.collector_page,
             "products": self.products_page,
             "session": self.session_page,
             "google": self.google_page,
-            "settings": _PendingStagePage(
-                "Settings",
-                "Konfigurasi browser channel, headless mode, folder data, dan live log akan diaktifkan pada Kelompok 7.",
-            ),
+            "settings": self.settings_page,
         }
 
         for spec in NAV_PAGES:
@@ -334,6 +346,13 @@ class MainWindow(QMainWindow):
 
     def _on_google_changed(self) -> None:
         self.dashboard_page.refresh_dashboard()
+        self.refresh_header_statuses()
+
+    def _on_settings_saved(self) -> None:
+        self.dashboard_page.refresh_dashboard()
+        self.collector_page.refresh_session_state()
+        self.session_page.refresh_status()
+        self.google_page.refresh_status()
         self.refresh_header_statuses()
 
     def set_page_widget(self, page_key: str, widget: QWidget) -> None:
@@ -374,6 +393,8 @@ class MainWindow(QMainWindow):
             self.session_page.refresh_status()
         elif page_key == "google":
             self.google_page.refresh_status()
+        elif page_key == "settings":
+            self.settings_page.refresh_from_services()
         self.refresh_header_statuses()
 
     def set_runtime_activity(self, label: str, variant: str = "neutral") -> None:
@@ -428,22 +449,39 @@ class MainWindow(QMainWindow):
         else:
             self.theme_btn.setText("Dark Mode")
 
-    def toggle_theme(self) -> None:
-        """Switch between Dark Mode and Light Mode across the entire application."""
+    def apply_theme_mode(
+        self, new_mode: ThemeMode, persist: bool = True
+    ) -> ThemeMode:
+        """Apply Dark or Light theme consistently across all pages and optionally persist it."""
         app = QApplication.instance()
         target = app if isinstance(app, QApplication) else self
-        new_mode = self.theme_manager.toggle(target)
+        self.theme_manager.apply(target, new_mode)
         self._update_theme_button_label()
         self.dashboard_page.set_theme_mode(new_mode)
         self.collector_page.set_theme_mode(new_mode)
         self.products_page.set_theme_mode(new_mode)
         self.session_page.set_theme_mode(new_mode)
         self.google_page.set_theme_mode(new_mode)
+        self.settings_page.set_theme_mode(new_mode)
+        self.settings_page.sync_theme_selection(new_mode)
         self.refresh_header_statuses()
+
+        if persist:
+            try:
+                self.config_service.update_settings(theme_mode=new_mode)
+            except OSError:
+                pass
+        return new_mode
+
+    def toggle_theme(self) -> None:
+        """Switch between Dark Mode and Light Mode across the entire application."""
+        next_mode: ThemeMode = "light" if self.theme_manager.mode == "dark" else "dark"
+        self.apply_theme_mode(next_mode, persist=True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Ensure background QThread worker stops cleanly before destroying MainWindow."""
         self.collector_page.shutdown_worker_safely(wait_ms=3000)
         self.session_page.shutdown_worker_safely()
         self.google_page.shutdown_worker_safely()
+        self.settings_page.shutdown_worker_safely()
         super().closeEvent(event)

@@ -41,3 +41,7 @@ __pycache__/
 venv/
 env/
 .pytest_cache/
+
+# PyInstaller Packaging Artifacts
+build/
+dist/

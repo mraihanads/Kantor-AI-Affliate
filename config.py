@@ -20,6 +20,8 @@ if not is_frozen():
 DEFAULT_SHOPEE_OFFER_URL = "https://affiliate.shopee.co.id/offer/product_offer"
 VALID_SESSION_MODES = {"profile", "storage_state"}
 VALID_BROWSER_CHANNELS = {"auto", "chromium", "chrome", "msedge"}
+VALID_THEME_MODES = {"dark", "light"}
+VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 _SHEETS_ID_IN_URL_RE = re.compile(
     r"^https://docs\.google\.com/spreadsheets/(?:u/\d+/)?d/([a-zA-Z0-9-_]{15,})(?:/.*)?$"
@@ -135,6 +137,9 @@ class AppConfig:
     log_level: str
     max_products_per_keyword: int
     max_scroll_attempts: int
+    theme_mode: str = "dark"
+    default_target_products: int = 5
+    auto_sync_google: bool = True
 
     @property
     def browser_user_data_dir(self) -> Path:
@@ -152,6 +157,11 @@ class AppConfig:
         base_dir: Path,
         default_db_rel: str = "collector.db",
     ) -> "AppConfig":
+        source = {
+            str(k).lstrip("\ufeff"): v
+            for k, v in source.items()
+            if k is not None
+        }
         resolved_base = Path(base_dir).resolve()
         headless = _parse_bool(source.get("HEADLESS"), default=False)
         browser_channel = (source.get("BROWSER_CHANNEL") or "auto").strip().lower() or "auto"
@@ -213,6 +223,13 @@ class AppConfig:
         max_scroll_attempts = _parse_positive_int(
             source.get("MAX_SCROLL_ATTEMPTS"), 15, "MAX_SCROLL_ATTEMPTS"
         )
+        theme_raw = (source.get("THEME_MODE") or "dark").strip().lower() or "dark"
+        theme_mode = theme_raw if theme_raw in VALID_THEME_MODES else "dark"
+        default_target_raw = _parse_positive_int(
+            source.get("DEFAULT_TARGET_PRODUCTS"), 5, "DEFAULT_TARGET_PRODUCTS"
+        )
+        default_target_products = min(default_target_raw, max_products_per_keyword)
+        auto_sync_google = _parse_bool(source.get("AUTO_SYNC_GOOGLE"), default=True)
 
         return cls(
             base_dir=resolved_base,
@@ -238,6 +255,9 @@ class AppConfig:
             log_level=log_level,
             max_products_per_keyword=max_products_per_keyword,
             max_scroll_attempts=max_scroll_attempts,
+            theme_mode=theme_mode,
+            default_target_products=default_target_products,
+            auto_sync_google=auto_sync_google,
         )
 
     @classmethod
@@ -294,6 +314,17 @@ class AppConfig:
             raise ValueError(
                 f"BROWSER_CHANNEL tidak valid: '{self.browser_channel}'. "
                 f"Gunakan salah satu dari {sorted(VALID_BROWSER_CHANNELS)}."
+            )
+
+        if self.theme_mode not in VALID_THEME_MODES:
+            raise ValueError(
+                f"THEME_MODE tidak valid: '{self.theme_mode}'. "
+                f"Gunakan salah satu dari {sorted(VALID_THEME_MODES)}."
+            )
+
+        if self.default_target_products < 1 or self.default_target_products > self.max_products_per_keyword:
+            raise ValueError(
+                f"DEFAULT_TARGET_PRODUCTS harus di antara 1 dan {self.max_products_per_keyword}."
             )
 
         parsed_url = urlparse(self.shopee_affiliate_url)

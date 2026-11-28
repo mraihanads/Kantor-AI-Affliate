@@ -181,11 +181,14 @@ def execute_collector_flow(
             if not approved:
                 summary.review_status = "Cancelled by Admin"
                 for item in outcome.items:
+                    item.collection_status = "cancelled"
                     item.link_status = "cancelled"
                     if item.db_id is not None:
                         db.update_product(
                             item.db_id,
+                            collection_status="cancelled",
                             link_status="cancelled",
+                            drive_status="skipped",
                             sheets_status="skipped",
                         )
                 logger.info(

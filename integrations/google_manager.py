@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -117,8 +119,21 @@ class GoogleIntegrationManager:
 
         try:
             self.meta_path.parent.mkdir(parents=True, exist_ok=True)
-            self.meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-            apply_secure_permissions(self.meta_path)
+            payload = json.dumps(meta, indent=2).encode("utf-8")
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(self.meta_path.parent),
+                prefix=".tmp_gmeta_",
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(payload)
+                apply_secure_permissions(tmp_path)
+                os.replace(tmp_path, self.meta_path)
+                apply_secure_permissions(self.meta_path)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
         except OSError:
             pass
 

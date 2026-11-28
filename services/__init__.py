@@ -9,7 +9,7 @@ from services.collector_service import (
     ProductQueryPage,
     get_item_selection_key,
 )
-from services.config_service import ConfigService
+from services.config_service import ConfigService, StorageUsageSummary
 from services.google_service import GoogleService, GoogleValidationReport
 from services.session_service import SessionService
 
@@ -24,5 +24,6 @@ __all__ = [
     "ProductFilterCriteria",
     "ProductQueryPage",
     "SessionService",
+    "StorageUsageSummary",
     "get_item_selection_key",
 ]

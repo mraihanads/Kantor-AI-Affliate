@@ -165,22 +165,172 @@ def _make_card(title: str, item_id: str = "1001", include_bulk_btn: bool = False
 
 
 def test_affiliate_url_validation_rules() -> None:
-    assert (
-        validate_affiliate_short_link("https://s.shopee.co.id/7f9AbCdEfG")
-        == "https://s.shopee.co.id/7f9AbCdEfG"
-    )
-    assert validate_affiliate_short_link("https://shope.ee/8zXyWvUtS") == "https://shope.ee/8zXyWvUtS"
+    # Allowed official Shopee Affiliate short-link domains with valid single-segment code
+    for valid_link in (
+        "https://s.shopee.co.id/7f9AbCdEfG",
+        "https://s.shopee.co.id/7f9AbCdEfG/",
+        "https://s.shopee.co.id/7f9AbCdEfG?share_channel_code=1",
+        "https://shope.ee/8zXyWvUtS",
+        "https://shp.ee/9aBcDeFg",
+        "https://id.shp.ee/4kLmNoPq",
+    ):
+        assert validate_affiliate_short_link(valid_link) == valid_link
 
+    # Must strictly reject: plain product URLs, affiliate portal URLs, disallowed hosts,
+    # host-only / multi-segment / reserved / malformed URLs
     for bad_link in (
         "",
         "   ",
-        "http://s.shopee.co.id/7f9AbCdEfG",  # non-HTTPS
-        "https://bit.ly/3xyz",  # non-Shopee domain
-        "https://s.shopee.co.id/",  # missing shortlink path
+        # Plain Shopee marketplace product URLs (R-01)
+        "https://shopee.co.id/Sepatu-Pria-Sneakers-i.123456.7890123",
+        "https://shopee.co.id/product/123456/7890123",
+        "https://www.shopee.co.id/Tas-Wanita-i.999.8888",
+        "https://mall.shopee.co.id/Jaket-Pria-i.111.2222",
+        "https://shopee.co.id/abcd1234",
+        # Shopee Affiliate portal URLs (R-01)
+        "https://affiliate.shopee.co.id/offer/product_offer",
+        "https://affiliate.shopee.co.id/offer/product_offer/7890123",
+        "https://affiliate.shopee.co.id/offer/custom_link",
+        "https://affiliate.shopee.co.id/7f9AbCdEfG",
+        # Disallowed hosts & subdomain spoofing
+        "https://bit.ly/3xyzAbCd",
+        "https://evil.shp.ee/7f9AbCdEfG",
+        "https://fake.shopee.co.id/7f9AbCdEfG",
+        "https://s.shopee.co.id.evil.example/7f9AbCdEfG",
+        "https://evil.com@s.shopee.co.id/7f9AbCdEfG",
+        # Allowed host with non-shortlink / multi-segment / reserved / product paths
+        "https://s.shopee.co.id/",
+        "https://s.shopee.co.id/ab",
+        "https://s.shopee.co.id/offer",
+        "https://s.shopee.co.id/login",
+        "https://s.shopee.co.id/product/123456/7890123",
+        "https://s.shopee.co.id/offer/product_offer/7890123",
+        "https://s.shopee.co.id/Item-i.123.456",
+        "https://s.shopee.co.id/seg1/seg2",
+        "https://s.shopee.co.id/----",
+        # Malformed / non-HTTPS / custom port / whitespace / backslash
+        "http://s.shopee.co.id/7f9AbCdEfG",
+        "ftp://s.shopee.co.id/7f9AbCdEfG",
+        "https://s.shopee.co.id:8443/7f9AbCdEfG",
+        "https://s.shopee.co.id:notaport/7f9AbCdEfG",
         "https://s.shopee.co.id/bad space",
+        "https://s.shopee.co.id/bad\\slash",
+        "s.shopee.co.id/7f9AbCdEfG",
+    ):
+        with pytest.raises(InvalidAffiliateLinkError, match="."):
+            validate_affiliate_short_link(bad_link)
+
+
+def test_r01_regression_invalid_links_never_become_verified_or_manual_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ensure plain product & portal URLs are rejected in automated popup, manual dialog, and service layer."""
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from gui.dialogs.manual_affiliate_link_dialog import ManualAffiliateLinkDialog
+    from services.collector_service import CollectorService, ManualLinkPromptPayload
+    from services.config_service import ConfigService
+    from services.google_service import GoogleService
+    from services.session_service import SessionService
+
+    aff_collector, db = _build_collector(tmp_path, monkeypatch)
+    row_id = db.insert_product(
+        ProductRecord(keyword="sepatu", product_title="Sepatu Uji R01", product_id="shopee:12:345")
+    )
+    item = CollectedProductItem(
+        keyword="sepatu",
+        product_title="Sepatu Uji R01",
+        product_id="shopee:12:345",
+        db_id=row_id,
+    )
+    cards_loc = _FakeLocatorList([_make_card("Sepatu Uji R01", item_id="345")])
+
+    # 1. Automated popup containing plain product URL or affiliate portal URL MUST fail with 'invalid' (never 'verified')
+    for non_short_url in (
+        "https://shopee.co.id/Sepatu-Uji-R01-i.12.345",
+        "https://shopee.co.id/product/12/345",
+        "https://affiliate.shopee.co.id/offer/product_offer/345",
+    ):
+        popup_bad = _FakeElement(
+            text=f"Link Penawaran Produk {non_short_url}",
+            children={
+                '[class*="product-title" i]': [_FakeElement(text="Sepatu Uji R01")],
+                "input, textarea": [_FakeElement(input_val=non_short_url)],
+            },
+        )
+        res = aff_collector.collect_link_for_product(
+            _FakeOfferPage(popup_element=popup_bad), cards_loc, item
+        )
+        assert res.success is False
+        assert res.short_link == ""
+        assert res.link_status == "invalid"
+        assert res.link_status not in {"verified", "manual_verified"}
+
+    # 2. Even a valid short-link URL passing validator is NOT marked 'verified' if popup association is ambiguous
+    mismatch_title_popup = _FakeElement(
+        text="Link Penawaran Produk",
+        children={
+            '[class*="product-title" i]': [_FakeElement(text="Produk Lain Sama Sekali Berbeda")],
+            "input, textarea": [_FakeElement(input_val="https://s.shopee.co.id/7f9AbCdEfG")],
+        },
+    )
+    res_mismatch = aff_collector.collect_link_for_product(
+        _FakeOfferPage(popup_element=mismatch_title_popup), cards_loc, item
+    )
+    assert res_mismatch.success is False
+    assert res_mismatch.short_link == ""
+    assert res_mismatch.link_status == "unverified"
+
+    # 3. ManualAffiliateLinkDialog & CollectorService reject plain product & portal URLs (never 'manual_verified')
+    app = QApplication.instance() or QApplication([])
+    cfg_svc = ConfigService(user_data_dir=tmp_path / "udata_r01")
+    logger = setup_logger(tmp_path / "logs" / "r01_svc.log", logger_name="test_r01_svc", console_output=False)
+    sess_svc = SessionService(config_service=cfg_svc, logger=logger)
+    goog_svc = GoogleService(config_service=cfg_svc, db=db, logger=logger)
+    col_svc = CollectorService(
+        config_service=cfg_svc,
+        db=db,
+        session_service=sess_svc,
+        google_service=goog_svc,
+        logger=logger,
+    )
+
+    emitted_manual: list[str] = []
+    dlg = ManualAffiliateLinkDialog(
+        payload=ManualLinkPromptPayload(
+            index=1,
+            total=1,
+            product_title="Sepatu Uji R01",
+            reason_message="Link tidak tersedia otomatis.",
+            db_id=row_id,
+            screenshot_path="",
+            link_status="unavailable",
+        ),
+        validator_fn=col_svc.validate_manual_link_candidate,
+    )
+    dlg.link_confirmed.connect(emitted_manual.append)
+
+    for rejected_manual in (
+        "https://shopee.co.id/Sepatu-Uji-R01-i.12.345",
+        "https://affiliate.shopee.co.id/offer/product_offer/345",
+        "https://s.shopee.co.id/product/12/345",
+        "http://s.shopee.co.id/7f9AbCdEfG",
     ):
         with pytest.raises(InvalidAffiliateLinkError):
-            validate_affiliate_short_link(bad_link)
+            col_svc.submit_manual_link_decision(rejected_manual)
+
+        dlg.link_input.setText(rejected_manual)
+        app.processEvents()
+        assert dlg.copy_btn.isEnabled() is False
+        dlg._on_confirm_clicked()
+        assert emitted_manual == []
+
+    stored_rec = db.get_product_by_id(row_id)
+    assert stored_rec is not None
+    assert stored_rec.affiliate_link == ""
+    assert stored_rec.link_status not in {"verified", "manual_verified"}
+    dlg.close_silently()
 
 
 def test_verified_single_product_popup_link_collection(

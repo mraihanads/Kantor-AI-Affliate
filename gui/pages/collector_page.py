@@ -62,12 +62,14 @@ class CollectorWorker(QObject):
         keyword: str,
         target_count: int,
         auto_approve_review: bool = False,
+        auto_sync_google: bool = True,
     ) -> None:
         super().__init__()
         self._collector_service = collector_service
         self._keyword = keyword
         self._target_count = target_count
         self._auto_approve_review = auto_approve_review
+        self._auto_sync_google = auto_sync_google
         self._cancel_requested = False
 
     def mark_cancel_requested(self) -> None:
@@ -136,7 +138,7 @@ class CollectorWorker(QObject):
                 raw_target_count=self._target_count,
                 callbacks=callbacks,
                 auto_approve_review=self._auto_approve_review,
-                auto_sync_google=True,
+                auto_sync_google=self._auto_sync_google,
             )
 
             if self._cancel_requested or "Cancel" in result.review_status:
@@ -180,6 +182,7 @@ class CollectorPage(QWidget):
         self.active_review_dialog: ProductReviewDialog | None = None
         self.active_manual_link_dialog: ManualAffiliateLinkDialog | None = None
         self._session_busy_fn: Callable[[], bool] | None = None
+        self._applied_default_target: int | None = None
 
         self._elapsed_timer = QTimer(self)
         self._elapsed_timer.setInterval(1000)
@@ -380,8 +383,13 @@ class CollectorPage(QWidget):
         self._style_validation_label()
 
     def _sync_spinbox_limits(self) -> None:
-        max_limit = self._config_service.get_config().max_products_per_keyword
-        self.target_spin.setMaximum(max(1, max_limit))
+        cfg = self._config_service.get_config()
+        max_limit = max(1, cfg.max_products_per_keyword)
+        self.target_spin.setMaximum(max_limit)
+        desired_default = max(1, min(cfg.default_target_products, max_limit))
+        if not self.is_collecting and self._applied_default_target != desired_default:
+            self.target_spin.setValue(desired_default)
+        self._applied_default_target = desired_default
 
     def _style_validation_label(self) -> None:
         self.validation_error_label.setStyleSheet(
@@ -493,6 +501,7 @@ class CollectorPage(QWidget):
             keyword=keyword,
             target_count=target_count,
             auto_approve_review=False,
+            auto_sync_google=self._config_service.get_config().auto_sync_google,
         )
         worker.moveToThread(thread)
 

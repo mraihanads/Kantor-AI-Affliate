@@ -493,9 +493,15 @@ class SessionPage(QWidget):
     def _on_task_succeeded(self, kind: str, result: object) -> None:
         if kind == "validate":
             badge, variant, message = map_auth_result(result)  # type: ignore[arg-type]
+            raw_label = sanitize_gui_log_text(getattr(result, "status_label", "") or "")
+            detail_suffix = (
+                f" ({raw_label})"
+                if raw_label and raw_label.lower() != badge.lower()
+                else ""
+            )
             self._apply_validation_state(badge, variant, message)
             self._set_feedback(f"Validasi selesai: {badge}.", "ok" if variant == "ok" else variant)
-            self._log(f"Hasil validasi: {badge}.")
+            self._log(f"Hasil validasi: {badge}{detail_suffix}.")
         elif kind == "remove":
             self._reset_validation_state()
             self._set_feedback("Sesi lokal berhasil dihapus.", "ok")

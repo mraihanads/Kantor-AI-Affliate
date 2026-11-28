@@ -20,6 +20,8 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, Playwright, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 from config import AppConfig, VALID_SESSION_MODES
+from utils.logger import redact_sensitive_log_text
+from utils.paths import is_frozen
 from utils.exceptions import (
     CollectorNetworkError,
     CollectorTimeoutError,
@@ -102,7 +104,11 @@ def _has_local_chrome() -> bool:
 
 def _has_local_msedge() -> bool:
     if os.name == "nt":
-        return any(Path(p).exists() for p in _MSEDGE_PATHS_WINDOWS)
+        local_app_data = os.environ.get("LOCALAPPDATA", "")
+        candidates = list(_MSEDGE_PATHS_WINDOWS)
+        if local_app_data:
+            candidates.append(str(Path(local_app_data) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+        return any(Path(p).exists() for p in candidates)
     return shutil.which("microsoft-edge") is not None
 
 
@@ -162,13 +168,35 @@ def build_chromium_launch_kwargs(
     return kwargs
 
 
+def _summarize_playwright_error(exc: Exception) -> str:
+    """Extract a concise, secret-redacted first-line diagnostic reason from a Playwright exception."""
+    raw = str(exc or "").strip()
+    if not raw:
+        return type(exc).__name__
+    first_line = raw.split("Call log:")[0].strip().splitlines()[0].strip()
+    scrubbed = " ".join(redact_sensitive_log_text(first_line).split())
+    if len(scrubbed) > 200:
+        scrubbed = scrubbed[:197] + "..."
+    return scrubbed or type(exc).__name__
+
+
 def _describe_playwright_launch_error(exc: Exception) -> str:
     """Produce a safe, user-friendly explanation for browser launch errors without leaking state."""
     raw = str(exc).lower()
-    if "executable doesn't exist" in raw or "playwright install" in raw:
+    if (
+        "executable doesn't exist" in raw
+        or "playwright install" in raw
+        or "chromium distribution" in raw
+        or "no chromium-based browser found" in raw
+    ):
+        if is_frozen():
+            return (
+                "Browser berbasis Chromium belum ditemukan pada komputer ini. "
+                "Silakan instal Google Chrome atau Microsoft Edge terlebih dahulu lalu coba kembali."
+            )
         return (
-            "Browser Chromium belum ditemukan. Jalankan perintah: "
-            ".\\.venv\\Scripts\\python.exe -m playwright install chromium"
+            "Browser Chromium belum ditemukan. Instal Google Chrome / Microsoft Edge atau jalankan: "
+            "python -m playwright install chromium"
         )
     if "processsingleton" in raw or "profile appears to be in use" in raw or "user data directory is already in use" in raw:
         return (
@@ -176,6 +204,43 @@ def _describe_playwright_launch_error(exc: Exception) -> str:
             "Tutup jendela browser tersebut terlebih dahulu lalu coba kembali."
         )
     return "Gagal membuka atau mengakses browser Chromium. Pastikan instalasi browser tersedia dan profil tidak terkunci."
+
+
+def _describe_playwright_navigation_error(exc: Exception) -> str:
+    """Produce a safe, accurate explanation for page navigation / network failures after browser launch."""
+    raw = str(exc).lower()
+    if any(
+        token in raw
+        for token in (
+            "err_name_not_resolved",
+            "err_internet_disconnected",
+            "err_address_unreachable",
+            "err_network_changed",
+            "err_connection_timed_out",
+            "err_timed_out",
+            "err_dns_",
+        )
+    ):
+        return (
+            "Browser berhasil dibuka, tetapi koneksi jaringan atau DNS ke alamat tujuan gagal. "
+            "Periksa sambungan internet Anda lalu coba kembali."
+        )
+    if any(
+        token in raw
+        for token in (
+            "err_connection_refused",
+            "err_connection_reset",
+            "err_connection_closed",
+            "err_cert_",
+            "err_ssl_",
+        )
+    ):
+        return (
+            "Browser berhasil dibuka, tetapi koneksi ke server tujuan ditolak atau terputus."
+        )
+    if "target page, context or browser has been closed" in raw or "browser has been closed" in raw:
+        return "Jendela browser tertutup sebelum pemuatan halaman verifikasi selesai."
+    return "Browser berhasil dibuka, tetapi gagal memuat halaman verifikasi karena kendala jaringan."
 
 
 def apply_secure_permissions(target_path: Path) -> bool:
@@ -380,6 +445,15 @@ class SessionManager:
         self.browser_profile_dir = config.browser_profile_dir
         self.storage_state_path = config.storage_state_path
         self.meta_path = config.session_meta_path
+        self._ensure_session_root()
+
+    def refresh_config(self, new_config: AppConfig) -> None:
+        """Synchronize session paths and runtime preferences when AppConfig reloads."""
+        self.config = new_config
+        self.session_dir = new_config.session_dir
+        self.browser_profile_dir = new_config.browser_profile_dir
+        self.storage_state_path = new_config.storage_state_path
+        self.meta_path = new_config.session_meta_path
         self._ensure_session_root()
 
     def _ensure_session_root(self) -> None:
@@ -625,8 +699,11 @@ class SessionManager:
                 "Waktu tunggu habis saat membuka halaman Shopee Affiliate."
             ) from exc
         except PlaywrightError as exc:
+            reason = _summarize_playwright_error(exc)
             friendly_msg = _describe_playwright_launch_error(exc)
-            self.logger.error(f"Gagal menjalankan browser Playwright pada konfigurasi sesi: {friendly_msg}")
+            self.logger.error(
+                f"Gagal menjalankan browser Playwright pada konfigurasi sesi [{reason}]: {friendly_msg}"
+            )
             raise CollectorNetworkError(friendly_msg) from exc
 
         # If user manually closed the browser window before pressing ENTER, profile data is already on disk
@@ -686,39 +763,83 @@ class SessionManager:
         self.logger.info(
             f"Memverifikasi status sesi secara langsung (mode: {active_mode}, headless: {self.config.headless})..."
         )
+        target_host = urlparse(self.config.shopee_affiliate_url).netloc or "target"
 
         try:
             with sync_playwright() as pw:
-                if active_mode == "profile":
-                    launch_kwargs = build_chromium_launch_kwargs(
-                        pw,
-                        preferred_channel=self.config.browser_channel,
-                        logger=self.logger,
-                        user_data_dir=str(self.browser_profile_dir),
-                        headless=self.config.headless,
-                        viewport={"width": 1366, "height": 820},
+                try:
+                    if active_mode == "profile":
+                        launch_kwargs = build_chromium_launch_kwargs(
+                            pw,
+                            preferred_channel=self.config.browser_channel,
+                            logger=self.logger,
+                            user_data_dir=str(self.browser_profile_dir),
+                            headless=self.config.headless,
+                            viewport={"width": 1366, "height": 820},
+                        )
+                        context = pw.chromium.launch_persistent_context(**launch_kwargs)
+                        browser = None
+                    else:
+                        launch_kwargs = build_chromium_launch_kwargs(
+                            pw,
+                            preferred_channel=self.config.browser_channel,
+                            logger=self.logger,
+                            headless=self.config.headless,
+                        )
+                        browser = pw.chromium.launch(**launch_kwargs)
+                        context = browser.new_context(
+                            storage_state=str(self.storage_state_path),
+                            viewport={"width": 1366, "height": 820},
+                        )
+
+                    resolved_ch = str(launch_kwargs.get("channel") or "chromium")
+                    self.logger.info(
+                        f"Browser Playwright berhasil diluncurkan (channel: {resolved_ch}, mode: {active_mode})."
                     )
-                    context = pw.chromium.launch_persistent_context(**launch_kwargs)
-                    browser = None
-                else:
-                    launch_kwargs = build_chromium_launch_kwargs(
-                        pw,
-                        preferred_channel=self.config.browser_channel,
-                        logger=self.logger,
-                        headless=self.config.headless,
+                except PlaywrightTimeoutError as exc:
+                    self.logger.error("Timeout saat meluncurkan proses browser Playwright.")
+                    raise CollectorTimeoutError(
+                        "Waktu tunggu habis saat meluncurkan browser Chromium."
+                    ) from exc
+                except PlaywrightError as exc:
+                    reason = _summarize_playwright_error(exc)
+                    friendly_msg = _describe_playwright_launch_error(exc)
+                    self.logger.error(
+                        f"Gagal meluncurkan browser Playwright [{reason}]: {friendly_msg}"
                     )
-                    browser = pw.chromium.launch(**launch_kwargs)
-                    context = browser.new_context(
-                        storage_state=str(self.storage_state_path),
-                        viewport={"width": 1366, "height": 820},
-                    )
+                    raise CollectorNetworkError(friendly_msg) from exc
 
                 context.set_default_navigation_timeout(self.config.navigation_timeout_ms)
                 context.set_default_timeout(self.config.action_timeout_ms)
 
                 try:
                     page = context.pages[0] if context.pages else context.new_page()
-                    page.goto(self.config.shopee_affiliate_url, wait_until="domcontentloaded")
+                    try:
+                        response = page.goto(
+                            self.config.shopee_affiliate_url, wait_until="domcontentloaded"
+                        )
+                    except PlaywrightTimeoutError as exc:
+                        self.logger.error(
+                            f"Timeout ({self.config.navigation_timeout_ms} ms) saat memuat halaman verifikasi sesi (host: {target_host})."
+                        )
+                        raise CollectorTimeoutError(
+                            f"Koneksi timeout ({self.config.navigation_timeout_ms} ms) saat memverifikasi sesi pada {target_host}."
+                        ) from exc
+                    except PlaywrightError as exc:
+                        reason = _summarize_playwright_error(exc)
+                        nav_msg = _describe_playwright_navigation_error(exc)
+                        self.logger.error(
+                            f"Kesalahan navigasi jaringan saat memverifikasi sesi [{reason}]: {nav_msg}"
+                        )
+                        raise CollectorNetworkError(nav_msg) from exc
+
+                    loaded_host = urlparse(page.url or "").netloc or "blank"
+                    http_status = getattr(response, "status", None)
+                    status_str = str(http_status) if http_status is not None else "n/a"
+                    self.logger.info(
+                        f"Navigasi halaman verifikasi selesai (host: {loaded_host}, http_status: {status_str})."
+                    )
+
                     result = self.check_page_authentication(page)
                     self._write_metadata(auth_status=result.status_label, verified=True)
                     self.logger.info(f"Hasil verifikasi sesi: {result.status_label}")
@@ -733,14 +854,10 @@ class SessionManager:
                             browser.close()
                         except PlaywrightError:
                             pass
-        except PlaywrightTimeoutError as exc:
-            self.logger.error("Timeout saat memverifikasi sesi pada halaman Shopee Affiliate.")
-            raise CollectorTimeoutError(
-                "Koneksi timeout saat memverifikasi sesi Shopee Affiliate."
-            ) from exc
         except PlaywrightError as exc:
+            reason = _summarize_playwright_error(exc)
             friendly_msg = _describe_playwright_launch_error(exc)
-            self.logger.error(f"Kesalahan browser/jaringan saat memverifikasi sesi: {friendly_msg}")
+            self.logger.error(f"Gagal menginisialisasi driver Playwright [{reason}]: {friendly_msg}")
             raise CollectorNetworkError(friendly_msg) from exc
 
     def get_status(self, verify_online: bool = False) -> SessionStatusReport:

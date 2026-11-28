@@ -164,13 +164,13 @@ class ProductDatabase:
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = sqlite3.connect(self.db_path, timeout=15.0)
         except sqlite3.Error as exc:
             raise DatabaseOperationError(f"Gagal membuka database SQLite: {exc}") from exc
 
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA busy_timeout = 15000;")
         try:
             yield conn
             conn.commit()
@@ -189,6 +189,7 @@ class ProductDatabase:
     def initialize(self) -> None:
         """Create base tables if missing and apply non-destructive Stage 3 & Stage 4 migrations."""
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS products (

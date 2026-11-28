@@ -3,31 +3,42 @@
 from __future__ import annotations
 
 import argparse
-import io
+import json
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from database.db import ProductDatabase
 from gui import APP_TITLE
-from gui.log_bridge import attach_gui_log_bridge
+from gui.log_bridge import attach_gui_log_bridge, sanitize_gui_log_text
 from gui.main_window import MainWindow
-from gui.theme import ThemeManager
+from gui.theme import ThemeManager, ThemeMode
 from services.collector_service import CollectorService
 from services.config_service import ConfigService
 from services.google_service import GoogleService
 from services.session_service import SessionService
 from utils.logger import setup_logger
+from utils.paths import get_bundle_dir, is_frozen
+
+
+class _WindowedNullStream:
+    """No-op stream for PyInstaller --windowed mode compatible with print() and Playwright."""
+
+    def write(self, _text: str) -> int:
+        return 0
+
+    def flush(self) -> None:
+        return None
 
 
 def _ensure_safe_std_streams() -> None:
-    """Ensure sys.stdout and sys.stderr are non-None when packaged with --windowed."""
+    """Ensure sys.stdout and sys.stderr are safe when packaged with --windowed."""
     if sys.stdout is None:
-        sys.stdout = io.StringIO()
+        sys.stdout = _WindowedNullStream()  # type: ignore[assignment]
     if sys.stderr is None:
-        sys.stderr = io.StringIO()
+        sys.stderr = _WindowedNullStream()  # type: ignore[assignment]
 
 
 def parse_gui_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -74,7 +85,15 @@ def create_main_window(
         logger=logger,
     )
 
-    active_theme = theme_manager or ThemeManager("dark")
+    persisted_mode: ThemeMode = (
+        "light" if cfg.theme_mode == "light" else "dark"
+    )
+    active_theme = theme_manager or ThemeManager(persisted_mode)
+    app_inst = QApplication.instance()
+    if isinstance(app_inst, QApplication) and (
+        theme_manager is None or cfg.env_file_path.exists()
+    ):
+        active_theme.apply(app_inst, persisted_mode)
     window = MainWindow(
         config_service=config_service,
         session_service=session_service,
@@ -102,11 +121,65 @@ def main(argv: list[str] | None = None) -> int:
     theme_manager.apply(app, "dark")
 
     custom_dir = Path(args.user_data_dir).resolve() if args.user_data_dir.strip() else None
-    window = create_main_window(user_data_dir=custom_dir, theme_manager=theme_manager)
+    try:
+        window = create_main_window(user_data_dir=custom_dir, theme_manager=theme_manager)
+    except Exception as exc:  # noqa: BLE001
+        safe_msg = sanitize_gui_log_text(exc)
+        if args.smoke_test_ms <= 0:
+            QMessageBox.critical(
+                None,
+                f"{APP_TITLE} — Startup Error",
+                f"Aplikasi tidak dapat dimulai karena kendala konfigurasi atau penyimpanan lokal:\n\n{safe_msg}",
+            )
+        print(f"[STARTUP ERROR] {safe_msg}", file=sys.stderr)
+        return 1
     window.show()
 
     if args.smoke_test_ms > 0:
-        QTimer.singleShot(args.smoke_test_ms, app.quit)
+        def _execute_smoke_checks() -> None:
+            pages_visited: list[str] = []
+            for key in ("dashboard", "collector", "products", "session", "google", "settings"):
+                window.navigate_to(key)
+                pages_visited.append(window.current_page_key)
+
+            window.apply_theme_mode("light", persist=True)
+            light_persisted = window.config_service.get_config().theme_mode == "light"
+            window.apply_theme_mode("dark", persist=True)
+            dark_persisted = window.config_service.get_config().theme_mode == "dark"
+
+            # Verify lazy Google & Playwright driver modules inside runtime/frozen bundle
+            import google.auth.transport.requests  # noqa: F401
+            import google.oauth2.credentials  # noqa: F401
+            import google_auth_oauthlib.flow  # noqa: F401
+            import googleapiclient.discovery  # noqa: F401
+            import googleapiclient.http  # noqa: F401
+            from playwright._impl._driver import compute_driver_executable
+
+            drv_node, drv_cli = compute_driver_executable()
+            cfg_now = window.config_service.get_config()
+            report = {
+                "frozen": is_frozen(),
+                "bundle_dir": str(get_bundle_dir()),
+                "executable": str(Path(sys.executable).resolve()),
+                "user_data_dir": str(window.config_service.user_data_dir),
+                "db_exists": cfg_now.db_path.exists(),
+                "log_exists": cfg_now.log_file.exists(),
+                "pages_visited": pages_visited,
+                "light_persisted": light_persisted,
+                "dark_persisted": dark_persisted,
+                "playwright_node_exists": Path(drv_node).exists(),
+                "playwright_cli_exists": Path(drv_cli).exists(),
+            }
+            (window.config_service.user_data_dir / "smoke_verification.json").write_text(
+                json.dumps(report, indent=2),
+                encoding="utf-8",
+            )
+
+        QTimer.singleShot(60, _execute_smoke_checks)
+        QTimer.singleShot(
+            max(200, args.smoke_test_ms),
+            lambda: (window.close(), app.quit()),
+        )
 
     if owns_app:
         return int(app.exec())

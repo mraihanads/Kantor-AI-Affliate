@@ -406,11 +406,14 @@ class CollectorService:
                 if self._is_cancelled():
                     result.review_status = "Cancelled"
                     for item in outcome.items:
+                        item.collection_status = "cancelled"
                         item.link_status = "cancelled"
                         if item.db_id is not None:
                             self._db.update_product(
                                 item.db_id,
+                                collection_status="cancelled",
                                 link_status="cancelled",
+                                drive_status="skipped",
                                 sheets_status="skipped",
                             )
                     collected_ids = [it.db_id for it in outcome.items if it.db_id is not None]
@@ -458,10 +461,12 @@ class CollectorService:
                         "Cancelled" if was_cancelled_externally else "Cancelled by Admin"
                     )
                     for item in outcome.items:
+                        item.collection_status = "cancelled"
                         item.link_status = "cancelled"
                         if item.db_id is not None:
                             self._db.update_product(
                                 item.db_id,
+                                collection_status="cancelled",
                                 link_status="cancelled",
                                 drive_status="skipped",
                                 sheets_status="skipped",
@@ -510,11 +515,14 @@ class CollectorService:
                 for idx, item in enumerate(selected_items, start=1):
                     if self._is_cancelled():
                         result.review_status = "Cancelled"
+                        item.collection_status = "cancelled"
                         item.link_status = "cancelled"
                         if item.db_id is not None:
                             self._db.update_product(
                                 item.db_id,
+                                collection_status="cancelled",
                                 link_status="cancelled",
+                                drive_status="skipped",
                                 sheets_status="skipped",
                             )
                         continue
@@ -585,16 +593,29 @@ class CollectorService:
                                 )
                             result.links_verified += 1
                         else:
+                            was_cancelled_now = self._is_cancelled()
                             item.link_status = (
-                                "cancelled" if self._is_cancelled() else link_res.link_status
+                                "cancelled" if was_cancelled_now else link_res.link_status
                             )
+                            if was_cancelled_now:
+                                item.collection_status = "cancelled"
                             if item.db_id is not None:
-                                self._db.update_product(
-                                    item.db_id,
-                                    affiliate_link="",
-                                    link_status=item.link_status,
-                                    collection_status="collected",
-                                )
+                                if was_cancelled_now:
+                                    self._db.update_product(
+                                        item.db_id,
+                                        affiliate_link="",
+                                        collection_status="cancelled",
+                                        link_status="cancelled",
+                                        drive_status="skipped",
+                                        sheets_status="skipped",
+                                    )
+                                else:
+                                    self._db.update_product(
+                                        item.db_id,
+                                        affiliate_link="",
+                                        link_status=item.link_status,
+                                        collection_status="collected",
+                                    )
                             result.links_unavailable += 1
 
                     if callbacks is not None and callbacks.on_item_link_processed is not None:

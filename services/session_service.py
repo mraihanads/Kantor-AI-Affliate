@@ -41,7 +41,7 @@ class SessionService:
 
     def _on_config_updated(self, new_config: AppConfig) -> None:
         with self._lock:
-            self._session_manager.config = new_config
+            self._session_manager.refresh_config(new_config)
 
     @property
     def session_manager(self) -> SessionManager:

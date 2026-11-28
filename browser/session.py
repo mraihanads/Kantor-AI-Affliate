@@ -18,6 +18,7 @@ from playwright.sync_api import (
 from browser.session_manager import (
     SessionManager,
     _describe_playwright_launch_error,
+    _summarize_playwright_error,
     apply_secure_permissions,
     build_chromium_launch_kwargs,
 )
@@ -105,8 +106,9 @@ class BrowserSession:
             self._cleanup()
             if isinstance(exc, (SessionExpiredError, VerificationGateError)):
                 raise
+            reason = _summarize_playwright_error(exc)
             friendly_msg = _describe_playwright_launch_error(exc)
-            self.logger.error(f"Gagal memulai sesi browser Chromium: {friendly_msg}")
+            self.logger.error(f"Gagal memulai sesi browser Chromium [{reason}]: {friendly_msg}")
             raise CollectorNetworkError(friendly_msg) from exc
 
     def __exit__(

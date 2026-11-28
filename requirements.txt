@@ -1,0 +1,15 @@
+# Core Browser Automation & Config
+playwright>=1.48.0
+python-dotenv>=1.0.1
+
+# Official Google OAuth 2.0, Drive API, and Sheets API
+google-api-python-client>=2.140.0
+google-auth>=2.30.0
+google-auth-oauthlib>=1.2.0
+google-auth-httplib2>=0.2.0
+
+# Desktop GUI (Qt for Python)
+PySide6>=6.8.0
+
+# Automated Testing
+pytest>=8.0.0

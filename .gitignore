@@ -1,0 +1,43 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Google OAuth 2.0 Credentials & Tokens (NEVER commit credentials or OAuth tokens)
+credentials/*
+!credentials/.gitkeep
+*google_credentials*.json
+*google_token*.json
+*client_secret*.json
+*oauth_token*.json
+
+# Local Session Directory & Storage State (NEVER commit sessions, profiles, or cookies)
+session/*
+!session/.gitkeep
+.browser_session/
+browser_profile/
+playwright/.auth/
+*storage_state*.json
+*.cookies.json
+
+# Local SQLite Database
+collector.db
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Runtime Outputs & Logs
+output/screenshots/*
+!output/screenshots/.gitkeep
+logs/*.log
+!logs/.gitkeep
+
+# Python Bytecode & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/

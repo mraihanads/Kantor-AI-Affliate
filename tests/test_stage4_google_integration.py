@@ -352,7 +352,12 @@ def test_oauth_initialization_validation_and_token_refresh(
     )
     cred_path = tmp_path / "credentials" / "google_credentials.json"
     token_path = tmp_path / "credentials" / "google_token.json"
-    auth_mgr = GoogleAuthManager(cred_path, token_path, logger)
+    auth_mgr = GoogleAuthManager(
+        cred_path,
+        token_path,
+        logger,
+        bundled_oauth_path=tmp_path / "no_bundled_oauth.json",
+    )
 
     # 1. Missing credentials file -> clear GoogleAuthError
     with pytest.raises(GoogleAuthError):
@@ -370,8 +375,11 @@ def test_oauth_initialization_validation_and_token_refresh(
     # 3. Valid Desktop OAuth JSON + interactive flow mock
     _write_valid_oauth_credentials(cred_path)
     auth_mgr.validate_credentials_file()
+    resolved_cfg = auth_mgr.resolve_client_config()
+    assert resolved_cfg.source == "credentials_file"
 
     fresh_creds = _FakeCredentials(valid=True, expired=False)
+    flow_calls: list[str] = []
 
     class _FakeInstalledFlow:
         def run_local_server(self, **_kwargs: Any) -> _FakeCredentials:
@@ -379,12 +387,26 @@ def test_oauth_initialization_validation_and_token_refresh(
 
     import google_auth_oauthlib.flow as flow_mod
 
+    def _mock_from_secrets_file(*_a: Any, **_kw: Any) -> _FakeInstalledFlow:
+        flow_calls.append("from_client_secrets_file")
+        return _FakeInstalledFlow()
+
+    def _mock_from_client_config(*_a: Any, **_kw: Any) -> _FakeInstalledFlow:
+        flow_calls.append("from_client_config")
+        return _FakeInstalledFlow()
+
     monkeypatch.setattr(
         flow_mod.InstalledAppFlow,
         "from_client_secrets_file",
-        lambda *_a, **_kw: _FakeInstalledFlow(),
+        _mock_from_secrets_file,
+    )
+    monkeypatch.setattr(
+        flow_mod.InstalledAppFlow,
+        "from_client_config",
+        _mock_from_client_config,
     )
     status = auth_mgr.connect_interactive(open_browser=False)
+    assert flow_calls == ["from_client_secrets_file"]
     assert status.authenticated is True
     assert token_path.exists()
 

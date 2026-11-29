@@ -27,6 +27,11 @@ datas += collect_data_files("certifi")
 datas += collect_data_files("httplib2")
 datas += collect_data_files("googleapiclient")
 
+# Optional read-only public OAuth Desktop client ID config (never personal tokens or workspace .env)
+bundled_oauth_cfg = PROJECT_ROOT / "config" / "google_oauth_client.json"
+if bundled_oauth_cfg.exists() and bundled_oauth_cfg.is_file():
+    datas.append((str(bundled_oauth_cfg), "config"))
+
 # 2. Bundle Playwright's Node.js protocol driver WITHOUT any `.local-browsers` binaries or profiles
 pw_driver_dir = Path(playwright.__file__).resolve().parent / "driver"
 if pw_driver_dir.exists():

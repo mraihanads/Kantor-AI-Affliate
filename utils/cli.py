@@ -474,6 +474,38 @@ def handle_google_configuration_menu(
             try:
                 status = google_manager.auth_manager.connect_interactive(open_browser=True)
                 output_fn(f"\n[OK] Status Akun Google: {status.status_label} — {status.detail_message}")
+                if status.authenticated and (
+                    not current_config.google_drive_folder_id
+                    or not current_config.google_spreadsheet_id
+                ):
+                    setup_res = google_manager.auto_setup_resources()
+                    if setup_res.drive_ready and setup_res.drive_folder_id:
+                        upsert_env_variable(
+                            current_config.env_file_path,
+                            "GOOGLE_DRIVE_FOLDER_ID",
+                            setup_res.drive_folder_id,
+                            update_os_environ=not current_config.test_mode,
+                        )
+                    if setup_res.sheets_ready and setup_res.spreadsheet_id:
+                        upsert_env_variable(
+                            current_config.env_file_path,
+                            "GOOGLE_SPREADSHEET_ID",
+                            setup_res.spreadsheet_id,
+                            update_os_environ=not current_config.test_mode,
+                        )
+                    current_config = AppConfig.from_env(
+                        base_dir=current_config.base_dir,
+                        test_mode=current_config.test_mode,
+                        test_data_dir=current_config.base_dir if current_config.test_mode else None,
+                    )
+                    google_manager.refresh_config(current_config)
+                    if setup_res.success:
+                        output_fn(
+                            f"[AUTO SETUP OK] Folder Drive: '{setup_res.drive_folder_name}' | "
+                            f"Spreadsheet: '{setup_res.spreadsheet_title}'"
+                        )
+                    elif setup_res.error_message:
+                        output_fn(f"[AUTO SETUP PERLU DILANJUTKAN] {setup_res.error_message}")
             except GoogleIntegrationError as exc:
                 output_fn(f"\n[GAGAL AUTENTIKASI GOOGLE] {sanitize_google_error(exc)}")
 
@@ -488,8 +520,13 @@ def handle_google_configuration_menu(
                     current_config.env_file_path,
                     "GOOGLE_SPREADSHEET_ID",
                     clean_sheet_id,
+                    update_os_environ=not current_config.test_mode,
                 )
-                current_config = AppConfig.from_env(base_dir=current_config.base_dir)
+                current_config = AppConfig.from_env(
+                    base_dir=current_config.base_dir,
+                    test_mode=current_config.test_mode,
+                    test_data_dir=current_config.base_dir if current_config.test_mode else None,
+                )
                 google_manager.refresh_config(current_config)
                 output_fn("\n[OK] GOOGLE_SPREADSHEET_ID berhasil disimpan ke .env.")
             except (InvalidInputError, ValueError) as exc:
@@ -506,8 +543,13 @@ def handle_google_configuration_menu(
                     current_config.env_file_path,
                     "GOOGLE_DRIVE_FOLDER_ID",
                     clean_folder_id,
+                    update_os_environ=not current_config.test_mode,
                 )
-                current_config = AppConfig.from_env(base_dir=current_config.base_dir)
+                current_config = AppConfig.from_env(
+                    base_dir=current_config.base_dir,
+                    test_mode=current_config.test_mode,
+                    test_data_dir=current_config.base_dir if current_config.test_mode else None,
+                )
                 google_manager.refresh_config(current_config)
                 output_fn("\n[OK] GOOGLE_DRIVE_FOLDER_ID berhasil disimpan ke .env.")
             except (InvalidInputError, ValueError) as exc:

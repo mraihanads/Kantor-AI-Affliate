@@ -9,6 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from browser.session_manager import assert_not_session_artifact
+from utils.paths import (
+    assert_no_reparse_in_path_components,
+    is_test_mode,
+    validate_runtime_path_safety,
+)
 from utils.validator import slugify
 
 PNG_MAGIC_BYTES = b"\x89PNG\r\n\x1a\n"
@@ -44,17 +49,64 @@ class ScreenshotManager:
         logger: logging.Logger,
         base_dir: Path | None = None,
         session_dir: Path | None = None,
+        *,
+        test_mode: bool | None = None,
+        allowed_root_dir: Path | None = None,
     ) -> None:
-        self.screenshot_root = Path(screenshot_root).resolve()
+        self.test_mode = is_test_mode(test_mode)
+        if self.test_mode and allowed_root_dir is not None:
+            assert_no_reparse_in_path_components(
+                Path(allowed_root_dir),
+                context="allowed_root_dir",
+            )
+            self.allowed_root_dir: Path | None = Path(allowed_root_dir).resolve()
+        else:
+            self.allowed_root_dir = (
+                Path(allowed_root_dir).resolve() if allowed_root_dir is not None else None
+            )
+        self.screenshot_root = validate_runtime_path_safety(
+            screenshot_root,
+            test_mode=self.test_mode,
+            allowed_root_dir=self.allowed_root_dir,
+            check_existing_tree=self.test_mode,
+            context="screenshot_dir",
+        )
         self.logger = logger
-        self.base_dir = Path(base_dir).resolve() if base_dir else self.screenshot_root.parents[1]
-        self.session_dir = Path(session_dir).resolve() if session_dir else None
+        self.base_dir = (
+            validate_runtime_path_safety(
+                base_dir,
+                test_mode=self.test_mode,
+                allowed_root_dir=self.allowed_root_dir,
+                context="base_dir",
+            )
+            if base_dir is not None
+            else self.screenshot_root.parents[1]
+        )
+        self.session_dir = (
+            validate_runtime_path_safety(
+                session_dir,
+                test_mode=self.test_mode,
+                allowed_root_dir=self.allowed_root_dir,
+                context="session_dir",
+            )
+            if session_dir is not None
+            else None
+        )
         self.screenshot_root.mkdir(parents=True, exist_ok=True)
 
     def get_keyword_directory(self, keyword: str) -> Path:
         """Return and ensure `output/screenshots/<keyword_slug>/` directory."""
         slug = slugify(keyword)
-        target_dir = (self.screenshot_root / slug).resolve()
+        raw_target = self.screenshot_root / slug
+        if self.test_mode:
+            target_dir = validate_runtime_path_safety(
+                raw_target,
+                test_mode=True,
+                allowed_root_dir=self.allowed_root_dir or self.base_dir,
+                context="keyword_screenshot_dir",
+            )
+        else:
+            target_dir = raw_target.resolve()
         target_dir.mkdir(parents=True, exist_ok=True)
         return target_dir
 

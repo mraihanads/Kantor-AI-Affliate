@@ -21,7 +21,15 @@ from playwright.sync_api import Page, Playwright, TimeoutError as PlaywrightTime
 
 from config import AppConfig, VALID_SESSION_MODES
 from utils.logger import redact_sensitive_log_text
-from utils.paths import is_frozen
+from utils.paths import (
+    IsolatedTestPathError,
+    assert_directory_tree_no_reparse_points,
+    assert_no_reparse_in_path_components,
+    assert_not_production_path,
+    assert_path_within_test_root,
+    is_frozen,
+    is_reparse_point_or_symlink,
+)
 from utils.exceptions import (
     CollectorNetworkError,
     CollectorTimeoutError,
@@ -435,25 +443,157 @@ def inspect_url_and_dom_auth(
     )
 
 
+def _is_entry_reparse(entry: os.DirEntry[str], entry_path: Path) -> bool:
+    """Detect symlink/junction on a `DirEntry` and its `Path` immediately before acting on it."""
+    try:
+        if entry.is_symlink():
+            return True
+    except OSError:
+        return True
+    entry_junc = getattr(entry, "is_junction", None)
+    if callable(entry_junc):
+        try:
+            if entry_junc():
+                return True
+        except OSError:
+            return True
+    return is_reparse_point_or_symlink(entry_path)
+
+
+def _safe_unlink_no_follow(target_file: Path, *, context: str = "file") -> None:
+    """Re-verify non-reparse status immediately before unlinking a single file."""
+    if is_reparse_point_or_symlink(target_file):
+        raise SessionSecurityError(
+            f"Operasi hapus ditolak ({context}): symlink/junction terdeteksi pada '{target_file}'."
+        )
+    target_file.unlink(missing_ok=True)
+
+
+def _safe_rmtree_no_follow(target_dir: Path, *, context: str = "directory") -> None:
+    """Recursively delete `target_dir` without ever traversing symlinks or NTFS junctions.
+
+    Note: On Windows CPython, `os.unlink`/`os.rmdir` do not accept `dir_fd`, so this helper
+    re-checks `is_reparse_point_or_symlink` immediately before every scan, unlink, and rmdir
+    to narrow the TOCTOU window as far as user-space Python allows.
+    """
+    root = Path(target_dir)
+    if not root.exists() and not is_reparse_point_or_symlink(root):
+        return
+    try:
+        assert_no_reparse_in_path_components(root, context=context)
+        assert_directory_tree_no_reparse_points(root, context=context)
+    except IsolatedTestPathError as exc:
+        raise SessionSecurityError(str(exc)) from exc
+
+    if is_reparse_point_or_symlink(root):
+        raise SessionSecurityError(
+            f"Operasi hapus ditolak ({context}): symlink/junction terdeteksi pada '{root}'."
+        )
+    if not root.is_dir():
+        return
+
+    def _delete_children(folder: Path) -> None:
+        if is_reparse_point_or_symlink(folder):
+            raise SessionSecurityError(
+                f"Operasi hapus ditolak ({context}): symlink/junction terdeteksi pada '{folder}'."
+            )
+        with os.scandir(folder) as it:
+            entries = list(it)
+        for entry in entries:
+            entry_path = Path(entry.path)
+            if _is_entry_reparse(entry, entry_path):
+                raise SessionSecurityError(
+                    f"Operasi hapus ditolak ({context}): symlink/junction terdeteksi pada '{entry_path}'."
+                )
+            if entry.is_dir(follow_symlinks=False):
+                _delete_children(entry_path)
+                if is_reparse_point_or_symlink(entry_path):
+                    raise SessionSecurityError(
+                        f"Operasi hapus ditolak ({context}): symlink/junction terdeteksi pada '{entry_path}'."
+                    )
+                entry_path.rmdir()
+            else:
+                _safe_unlink_no_follow(entry_path, context=context)
+
+    _delete_children(root)
+    if is_reparse_point_or_symlink(root):
+        raise SessionSecurityError(
+            f"Operasi hapus ditolak ({context}): symlink/junction terdeteksi pada '{root}'."
+        )
+    root.rmdir()
+
+
 class SessionManager:
     """Manages local Chromium profile sessions and Playwright storage state securely."""
 
     def __init__(self, config: AppConfig, logger: logging.Logger) -> None:
         self.config = config
         self.logger = logger
+        self.test_mode = bool(getattr(config, "test_mode", False))
+        self.allowed_root_dir = (
+            Path(config.base_dir).resolve() if self.test_mode else None
+        )
         self.session_dir = config.session_dir
         self.browser_profile_dir = config.browser_profile_dir
         self.storage_state_path = config.storage_state_path
         self.meta_path = config.session_meta_path
+        if self.test_mode:
+            self._validate_session_paths()
         self._ensure_session_root()
+
+    def _validate_session_paths(self) -> None:
+        if not self.test_mode:
+            return
+        if self.allowed_root_dir is not None:
+            assert_path_within_test_root(
+                self.session_dir,
+                self.allowed_root_dir,
+                context="session_dir",
+            )
+            assert_path_within_test_root(
+                self.browser_profile_dir,
+                self.allowed_root_dir,
+                context="browser_profile_dir",
+            )
+            assert_path_within_test_root(
+                self.storage_state_path,
+                self.allowed_root_dir,
+                context="storage_state_path",
+            )
+            assert_path_within_test_root(
+                self.meta_path,
+                self.allowed_root_dir,
+                context="session_meta_path",
+            )
+        else:
+            assert_not_production_path(self.session_dir, context="session_dir")
+            assert_not_production_path(
+                self.browser_profile_dir, context="browser_profile_dir"
+            )
+            assert_not_production_path(
+                self.storage_state_path, context="storage_state_path"
+            )
+            assert_not_production_path(self.meta_path, context="session_meta_path")
+
+        assert_directory_tree_no_reparse_points(self.session_dir, context="session_dir")
+        if self.browser_profile_dir.exists():
+            assert_directory_tree_no_reparse_points(
+                self.browser_profile_dir, context="browser_profile_dir"
+            )
 
     def refresh_config(self, new_config: AppConfig) -> None:
         """Synchronize session paths and runtime preferences when AppConfig reloads."""
         self.config = new_config
+        self.test_mode = bool(getattr(new_config, "test_mode", False))
+        self.allowed_root_dir = (
+            Path(new_config.base_dir).resolve() if self.test_mode else None
+        )
         self.session_dir = new_config.session_dir
         self.browser_profile_dir = new_config.browser_profile_dir
         self.storage_state_path = new_config.storage_state_path
         self.meta_path = new_config.session_meta_path
+        if self.test_mode:
+            self._validate_session_paths()
         self._ensure_session_root()
 
     def _ensure_session_root(self) -> None:
@@ -564,7 +704,18 @@ class SessionManager:
                 "Hanya file Playwright storage state lokal yang diizinkan (URL/jaringan eksternal ditolak)."
             )
 
-        source_path = Path(raw_str).expanduser().resolve()
+        raw_candidate = Path(raw_str).expanduser()
+        if self.test_mode:
+            try:
+                assert_no_reparse_in_path_components(
+                    raw_candidate,
+                    context="import_storage_state",
+                )
+            except IsolatedTestPathError as exc:
+                raise SessionSecurityError(str(exc)) from exc
+        source_path = raw_candidate.resolve()
+        if self.test_mode:
+            assert_not_production_path(source_path, context="import_storage_state")
         if not source_path.exists() or not source_path.is_file():
             raise InvalidInputError("File storage state lokal tidak ditemukan pada path yang diberikan.")
 
@@ -896,25 +1047,45 @@ class SessionManager:
         )
 
     def reset_session(self) -> None:
-        """Delete local browser profile, storage state, and session metadata cleanly."""
-        if self.browser_profile_dir.exists():
-            shutil.rmtree(self.browser_profile_dir, ignore_errors=False)
+        """Delete local browser profile, storage state, and session metadata cleanly without following symlinks/junctions."""
+        if self.test_mode:
+            self._validate_session_paths()
 
-        if self.storage_state_path.exists():
-            self.storage_state_path.unlink()
+        try:
+            assert_no_reparse_in_path_components(self.session_dir, context="session_dir")
+            assert_directory_tree_no_reparse_points(self.session_dir, context="session_dir")
+        except IsolatedTestPathError as exc:
+            raise SessionSecurityError(str(exc)) from exc
 
-        if self.meta_path.exists():
-            self.meta_path.unlink()
+        if self.browser_profile_dir.exists() or is_reparse_point_or_symlink(self.browser_profile_dir):
+            _safe_rmtree_no_follow(self.browser_profile_dir, context="browser_profile_dir")
+
+        if self.storage_state_path.exists() or is_reparse_point_or_symlink(self.storage_state_path):
+            _safe_unlink_no_follow(self.storage_state_path, context="storage_state_path")
+
+        if self.meta_path.exists() or is_reparse_point_or_symlink(self.meta_path):
+            _safe_unlink_no_follow(self.meta_path, context="session_meta_path")
 
         # Clean up any leftover files inside session/ except .gitkeep
+        if is_reparse_point_or_symlink(self.session_dir):
+            raise SessionSecurityError(
+                f"Operasi hapus ditolak: symlink/junction terdeteksi pada '{self.session_dir}'."
+            )
         if self.session_dir.exists():
-            for child in self.session_dir.iterdir():
-                if child.name == ".gitkeep":
+            with os.scandir(self.session_dir) as it:
+                leftover_entries = list(it)
+            for entry in leftover_entries:
+                if entry.name == ".gitkeep":
                     continue
-                if child.is_dir():
-                    shutil.rmtree(child, ignore_errors=False)
+                child = Path(entry.path)
+                if _is_entry_reparse(entry, child):
+                    raise SessionSecurityError(
+                        f"Operasi hapus ditolak: symlink/junction terdeteksi pada '{child}'."
+                    )
+                if entry.is_dir(follow_symlinks=False):
+                    _safe_rmtree_no_follow(child, context="session_child_dir")
                 else:
-                    child.unlink()
+                    _safe_unlink_no_follow(child, context="session_child_file")
 
         self._ensure_session_root()
         self.logger.info("Seluruh data sesi lokal berhasil di-reset.")

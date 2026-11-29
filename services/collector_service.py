@@ -26,7 +26,12 @@ from services.session_service import SessionService
 from utils.exceptions import (
     GoogleIntegrationError,
     InvalidInputError,
+    LoginRequiredError,
+    ProductNotFoundError,
+    SessionExpiredError,
+    VerificationGateError,
 )
+from utils.logger import redact_sensitive_log_text
 from utils.validator import validate_product_count
 
 
@@ -356,6 +361,8 @@ class CollectorService:
                 logger=self._logger,
                 base_dir=config.base_dir,
                 session_dir=config.session_dir,
+                test_mode=config.test_mode,
+                allowed_root_dir=config.base_dir if config.test_mode else None,
             )
             product_collector = ProductCollector(
                 config=config,
@@ -372,6 +379,15 @@ class CollectorService:
             )
 
             selected_items: list[CollectedProductItem] = []
+            phase1_items: list[CollectedProductItem] = []
+            review_approved_committed = False
+
+            def _track_collected_item(
+                cur_idx: int, tot_target: int, col_item: CollectedProductItem
+            ) -> None:
+                phase1_items.append(col_item)
+                if callbacks is not None and callbacks.on_item_collected is not None:
+                    callbacks.on_item_collected(cur_idx, tot_target, col_item)
 
             with self._browser_session_cls(config, session_mgr, self._logger) as runtime:
                 offer_page = runtime.verify_shopee_offer_access()
@@ -389,9 +405,7 @@ class CollectorService:
                     raw_keyword=keyword,
                     raw_target_count=target_count,
                     should_cancel=self._is_cancelled,
-                    on_product_collected=(
-                        callbacks.on_item_collected if callbacks is not None else None
-                    ),
+                    on_product_collected=_track_collected_item,
                 )
 
                 result.inspected = outcome.inspected_count
@@ -504,6 +518,7 @@ class CollectorService:
                     return result
 
                 result.review_status = "Approved"
+                review_approved_committed = True
                 self._logger.info(
                     f"Product Review disetujui: {len(selected_items)} dipilih, "
                     f"{result.deselected_count} dilewati."
@@ -651,6 +666,63 @@ class CollectorService:
             result.records = self._db.get_products_by_ids(selected_ids)
             self._emit_stage(callbacks, "Proses selesai.")
             return result
+        except Exception as exc:
+            # Reconcile in-flight SQLite records so aborted runs never leave
+            # unreviewed items in sync queues or stuck `link_status='pending'`.
+            if not review_approved_committed:
+                for it in phase1_items:
+                    if it.db_id is not None:
+                        try:
+                            self._db.update_product(
+                                it.db_id,
+                                affiliate_link="",
+                                collection_status="cancelled",
+                                link_status="cancelled",
+                                drive_status="skipped",
+                                sheets_status="skipped",
+                            )
+                        except Exception:
+                            pass
+            else:
+                cancelled_now = self._is_cancelled()
+                for it in selected_items:
+                    if it.db_id is not None and it.link_status == "pending":
+                        try:
+                            if cancelled_now:
+                                self._db.update_product(
+                                    it.db_id,
+                                    affiliate_link="",
+                                    collection_status="cancelled",
+                                    link_status="cancelled",
+                                    drive_status="skipped",
+                                    sheets_status="skipped",
+                                )
+                            else:
+                                self._db.update_product(
+                                    it.db_id,
+                                    affiliate_link="",
+                                    link_status="unavailable",
+                                    collection_status="collected",
+                                )
+                        except Exception:
+                            pass
+
+            safe_exc = redact_sensitive_log_text(exc)
+            if isinstance(exc, VerificationGateError):
+                self._logger.error(
+                    f"Collector dihentikan tanpa bypass (proteksi verifikasi/CAPTCHA/OTP): {safe_exc}"
+                )
+            elif isinstance(exc, (LoginRequiredError, SessionExpiredError)):
+                self._logger.error(
+                    f"Collector dihentikan karena sesi autentikasi tidak valid/kedaluwarsa: {safe_exc}"
+                )
+            elif isinstance(exc, ProductNotFoundError):
+                self._logger.warning(f"Hasil pencarian kosong: {safe_exc}")
+            else:
+                self._logger.error(
+                    f"Collector berhenti karena kendala operasional: {safe_exc}"
+                )
+            raise
         finally:
             with self._state_lock:
                 self._is_running = False

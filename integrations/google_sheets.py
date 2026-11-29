@@ -1,15 +1,20 @@
-"""Official Google Sheets API v4 client for appending Shopee Affiliate products."""
+"""Official Google Sheets API v4 client with automatic Spreadsheet & header setup."""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from database.db import normalize_title, normalize_url
 from integrations.google_auth import GoogleAuthManager, sanitize_google_error
-from utils.exceptions import SheetsWriteError
+from utils.exceptions import InvalidInputError, SheetsWriteError
 from utils.validator import extract_or_validate_spreadsheet_id
+
+if TYPE_CHECKING:
+    from integrations.google_drive import GoogleDriveClient
+
+DEFAULT_SPREADSHEET_TITLE = "Shopee Affiliate Product Collection"
 
 GOOGLE_SHEETS_HEADERS = [
     "Keyword",
@@ -28,6 +33,7 @@ class SpreadsheetInfo:
     spreadsheet_id: str
     title: str
     primary_sheet_name: str
+    created: bool = False
 
 
 @dataclass(frozen=True)
@@ -79,7 +85,7 @@ def _row_dedup_signatures(keyword: str, product_title: str, affiliate_link: str)
 
 
 class GoogleSheetsClient:
-    """Appends non-duplicate product records to Google Sheets via Sheets API v4 without deleting prior rows."""
+    """Creates/verifies Google Spreadsheets and appends non-duplicate product records via Sheets API v4."""
 
     def __init__(
         self,
@@ -121,7 +127,7 @@ class GoogleSheetsClient:
             safe_err = sanitize_google_error(exc)
             self.logger.error(f"Tes koneksi Google Sheets gagal: {safe_err}")
             raise SheetsWriteError(
-                f"Gagal mengakses Google Spreadsheet ('{clean_id}'): {safe_err}"
+                f"Gagal mengakses Google Spreadsheet: {safe_err}"
             ) from exc
 
         doc_title = str(meta.get("properties", {}).get("title") or clean_id)
@@ -137,17 +143,133 @@ class GoogleSheetsClient:
             spreadsheet_id=clean_id,
             title=doc_title,
             primary_sheet_name=first_tab,
+            created=False,
         )
+
+    def create_app_spreadsheet(
+        self,
+        title: str = DEFAULT_SPREADSHEET_TITLE,
+        primary_sheet_name: str = "Sheet1",
+    ) -> SpreadsheetInfo:
+        """Create a new Google Spreadsheet with the exact 6 collector headers in row 1."""
+        clean_title = (title or DEFAULT_SPREADSHEET_TITLE).strip()
+        clean_tab = (primary_sheet_name or "Sheet1").strip()
+        service = self._get_service()
+
+        body = {
+            "properties": {"title": clean_title},
+            "sheets": [{"properties": {"title": clean_tab}}],
+        }
+        try:
+            created = (
+                service.spreadsheets()
+                .create(
+                    body=body,
+                    fields="spreadsheetId,properties.title,sheets.properties.title",
+                )
+                .execute()
+            )
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            self.logger.error(f"Gagal membuat Google Spreadsheet otomatis: {safe_err}")
+            raise SheetsWriteError(
+                f"Gagal membuat Spreadsheet '{clean_title}': {safe_err}"
+            ) from exc
+
+        new_id = str(created.get("spreadsheetId") or "").strip()
+        if not new_id:
+            raise SheetsWriteError(
+                "Google Sheets tidak mengembalikan ID saat pembuatan Spreadsheet otomatis."
+            )
+
+        doc_title = str(created.get("properties", {}).get("title") or clean_title)
+        sheets_list = created.get("sheets") or []
+        actual_tab = clean_tab
+        if sheets_list and isinstance(sheets_list[0], dict):
+            actual_tab = str(
+                sheets_list[0].get("properties", {}).get("title") or clean_tab
+            )
+
+        # Write canonical 6-column collector headers immediately
+        quoted_tab = _quote_sheet_title(actual_tab)
+        try:
+            service.spreadsheets().values().update(
+                spreadsheetId=new_id,
+                range=f"{quoted_tab}!A1:F1",
+                valueInputOption="RAW",
+                body={"values": [GOOGLE_SHEETS_HEADERS]},
+            ).execute()
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise SheetsWriteError(
+                f"Spreadsheet dibuat namun gagal menulis header kolom awal: {safe_err}"
+            ) from exc
+
+        self.logger.info(
+            f"Google Spreadsheet dibuat otomatis dengan header lengkap: '{doc_title}'"
+        )
+        return SpreadsheetInfo(
+            spreadsheet_id=new_id,
+            title=doc_title,
+            primary_sheet_name=actual_tab,
+            created=True,
+        )
+
+    def ensure_app_spreadsheet(
+        self,
+        configured_spreadsheet_id: str = "",
+        title: str = DEFAULT_SPREADSHEET_TITLE,
+        drive_client: "GoogleDriveClient | None" = None,
+    ) -> SpreadsheetInfo:
+        """Reuse existing valid Spreadsheet (and verify headers) or create it automatically without duplicates."""
+        candidate_id = (configured_spreadsheet_id or "").strip()
+        if candidate_id:
+            try:
+                clean_candidate = extract_or_validate_spreadsheet_id(candidate_id)
+                not_trashed = (
+                    drive_client.is_file_active(clean_candidate)
+                    if drive_client is not None
+                    else True
+                )
+                if not_trashed:
+                    info = self.test_connection(clean_candidate)
+                    self.ensure_headers_and_load_existing(
+                        info.spreadsheet_id, sheet_name=info.primary_sheet_name
+                    )
+                    return info
+                self.logger.warning(
+                    "Spreadsheet tersimpan berada di Trash atau tidak lagi aktif; menyiapkan Spreadsheet aplikasi..."
+                )
+            except (SheetsWriteError, InvalidInputError) as exc:
+                self.logger.warning(
+                    f"Spreadsheet tersimpan tidak dapat diakses ({sanitize_google_error(exc)}); "
+                    "mencari atau membuat Spreadsheet otomatis..."
+                )
+
+        if drive_client is not None:
+            found = drive_client.find_existing_spreadsheet_file(title=title)
+            if found is not None:
+                found_id, _ = found
+                try:
+                    info = self.test_connection(found_id)
+                    self.ensure_headers_and_load_existing(
+                        info.spreadsheet_id, sheet_name=info.primary_sheet_name
+                    )
+                    self.logger.info(
+                        f"Menggunakan Google Spreadsheet yang sudah tersedia: '{info.title}'"
+                    )
+                    return info
+                except (SheetsWriteError, InvalidInputError):
+                    pass
+
+        return self.create_app_spreadsheet(title=title)
 
     def ensure_headers_and_load_existing(
         self,
         spreadsheet_id: str,
         sheet_name: str | None = None,
     ) -> tuple[str, set[str], dict[str, int]]:
-        """Ensure header row exists if sheet is empty, and return existing dedup signatures & row numbers.
-
-        Never overwrites or deletes existing rows.
-        """
+        """Ensure header row exists if sheet is empty, and return existing dedup signatures & row numbers."""
         info = self.test_connection(spreadsheet_id)
         target_tab = sheet_name or info.primary_sheet_name
         quoted_tab = _quote_sheet_title(target_tab)
@@ -208,11 +330,7 @@ class GoogleSheetsClient:
         signature_row_map: dict[str, int] | None = None,
         allow_repair_update: bool = False,
     ) -> SheetsAppendResult:
-        """Append a new product row to Google Sheets while preventing duplicates.
-
-        If `allow_repair_update` is True (e.g., retrying after an earlier Drive upload failure),
-        updates the existing row's Screenshot Link & Status in-place without deleting anything.
-        """
+        """Append a new product row to Google Sheets while preventing duplicates."""
         clean_id = extract_or_validate_spreadsheet_id(spreadsheet_id)
         service = self._get_service()
 

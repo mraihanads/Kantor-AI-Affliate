@@ -16,6 +16,10 @@ from config import AppConfig
 from database.db import ProductDatabase
 from integrations.google_auth import sanitize_google_error
 from integrations.google_manager import GoogleIntegrationManager
+from integrations.google_oauth_config import (
+    provision_test_oauth_config,
+    resolve_oauth_client_config,
+)
 from utils.cli import (
     Stage3CollectorSummary,
     collect_stage3_collector_input,
@@ -42,6 +46,7 @@ from utils.exceptions import (
     VerificationGateError,
 )
 from utils.logger import setup_logger
+from utils.paths import IsolatedTestPathError
 
 
 def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -77,6 +82,34 @@ def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--list-products",
         action="store_true",
         help="Tampilkan daftar produk dan link affiliate yang tersimpan di collector.db.",
+    )
+    parser.add_argument(
+        "--test-mode",
+        action="store_true",
+        help="Aktifkan isolated test mode eksplisit agar seluruh data runtime terpisah dari data produksi.",
+    )
+    parser.add_argument(
+        "--test-data-dir",
+        type=str,
+        default="",
+        help="Opsional: direktori root khusus untuk isolated test mode (otomatis mengaktifkan --test-mode).",
+    )
+    parser.add_argument(
+        "--show-paths",
+        action="store_true",
+        help="Tampilkan seluruh path runtime yang aktif tanpa mengakses jaringan atau menampilkan kredensial.",
+    )
+    parser.add_argument(
+        "--set-test-oauth-config",
+        type=str,
+        default="",
+        help="Salin dan validasi file JSON OAuth Desktop Client khusus testing ke <test_root>/config/google_oauth_client.json (wajib dalam --test-mode).",
+    )
+    parser.add_argument(
+        "--set-test-oauth-client-id",
+        type=str,
+        default="",
+        help="Simpan GOOGLE_OAUTH_CLIENT_ID khusus testing ke <test_root>/config/google_oauth_client.json (wajib dalam --test-mode).",
     )
     return parser.parse_args(argv)
 
@@ -126,6 +159,8 @@ def execute_collector_flow(
         logger=logger,
         base_dir=config.base_dir,
         session_dir=config.session_dir,
+        test_mode=config.test_mode,
+        allowed_root_dir=config.base_dir if config.test_mode else None,
     )
     product_collector = ProductCollector(
         config=config,
@@ -386,20 +421,90 @@ def run_interactive_menu(
 def main(argv: list[str] | None = None) -> int:
     args = parse_cli_args(argv)
 
+    custom_test_dir = args.test_data_dir.strip() or None
+    explicit_test_mode: bool | None = (
+        True if (args.test_mode or custom_test_dir is not None) else None
+    )
+
     try:
-        config = AppConfig.from_env()
+        config = AppConfig.from_env(
+            test_mode=explicit_test_mode,
+            test_data_dir=custom_test_dir,
+        )
         config.validate()
     except ValueError as exc:
         print(f"[ERROR] Konfigurasi tidak valid: {exc}", file=sys.stderr)
         return 1
 
+    if args.set_test_oauth_config.strip() or args.set_test_oauth_client_id.strip():
+        if not config.test_mode:
+            print(
+                "[ERROR] --set-test-oauth-config dan --set-test-oauth-client-id hanya dapat digunakan saat --test-mode aktif.",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            dest_path = provision_test_oauth_config(
+                test_root=config.base_dir,
+                source_json_path=args.set_test_oauth_config.strip() or None,
+                client_id=args.set_test_oauth_client_id.strip(),
+                destination_path=config.google_oauth_config_path,
+            )
+            print(f"[OK] Konfigurasi OAuth testing tersimpan aman di: {dest_path}")
+            return 0
+        except (ValueError, GoogleIntegrationError, CollectorError) as exc:
+            print(f"[ERROR] {sanitize_google_error(exc)}", file=sys.stderr)
+            return 1
+
+    if config.test_mode and not args.show_paths:
+        print(f"[ISOLATED TEST MODE] Root data testing: {config.base_dir}")
+
+    if args.show_paths:
+        resolved_oauth = None
+        oauth_error_text = ""
+        try:
+            resolved_oauth = resolve_oauth_client_config(
+                configured_client_id=config.google_oauth_client_id,
+                configured_client_secret=config.google_oauth_client_secret,
+                credentials_path=config.google_credentials_path,
+                bundled_resource_path=config.google_oauth_config_path,
+                test_mode=config.test_mode,
+                allowed_root_dir=config.base_dir if config.test_mode else None,
+            )
+        except IsolatedTestPathError as exc:
+            print(f"Error isolasi test mode: {exc}")
+            return 1
+        except Exception as exc:
+            oauth_error_text = sanitize_google_error(exc)
+            resolved_oauth = None
+        if resolved_oauth is not None:
+            oauth_status = f"Configured (source={resolved_oauth.source})"
+        elif oauth_error_text:
+            oauth_status = f"Invalid / Error ({oauth_error_text})"
+        else:
+            oauth_status = "Not Configured"
+        print("\n=============================================")
+        print("           RUNTIME PATHS SUMMARY")
+        print("=============================================")
+        for key, val in config.runtime_paths_summary().items():
+            print(f"{key:26s}: {val}")
+        print(f"{'google_oauth_status':26s}: {oauth_status}")
+        print("=============================================")
+        return 0
+
     logger = setup_logger(
         log_file=config.log_file,
         level=config.log_level,
+        test_mode=config.test_mode,
+        allowed_root_dir=config.base_dir if config.test_mode else None,
     )
 
     try:
-        db = ProductDatabase(config.db_path)
+        db = ProductDatabase(
+            config.db_path,
+            test_mode=config.test_mode,
+            allowed_root_dir=config.base_dir if config.test_mode else None,
+        )
         session_manager = SessionManager(config=config, logger=logger)
         google_manager = GoogleIntegrationManager(config=config, db=db, logger=logger)
     except Exception as exc:
@@ -408,11 +513,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check_config:
         logger.info("Collector configuration check passed")
+        logger.info(f"Isolated test mode: {config.test_mode}")
         logger.info(f"Database initialized at: {db.db_path}")
         logger.info(f"Session directory protected at: {config.session_dir}")
         logger.info(
             f"Google credentials directory ready at: {config.google_credentials_path.parent}"
         )
+        logger.info(f"Google token path: {config.google_token_path}")
         logger.info(f"Target URL: {config.shopee_affiliate_url}")
         logger.info(f"Headless mode: {config.headless}")
         return 0

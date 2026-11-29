@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication
 
 from app_gui import create_main_window
 from gui.log_bridge import attach_gui_log_bridge, sanitize_gui_log_text
+from gui.theme import ThemeManager
 from tests.test_stage3_product_collector import _MockOfferCard, _MockProductOfferPage
 from utils.exceptions import InvalidInputError, SessionExpiredError
 
@@ -197,8 +198,8 @@ def test_worker_lifecycle_signals_progress_and_cleanup(tmp_path: Path) -> None:
     # Verify real progress updates, summary, live logs, dashboard sync, and worker cleanup
     assert any(coll == 2 and tgt == 2 for (_d, _t, coll, tgt) in observed_progress)
     assert page.progress_bar.value() == 100
-    assert page.counter_label.text() == "Collected: 2 / 2"
-    assert "Affiliate Links Verified: 2" in page.summary_body_label.text()
+    assert page.counter_label.text() == "2 / 2"
+    assert "Link Affiliate Berhasil: 2" in page.summary_body_label.text()
     assert "Products collected: 2" in page.log_view.toPlainText()
     assert page._worker is None
     assert page._worker_thread is None
@@ -311,3 +312,66 @@ def test_duplicate_prevention_cooperative_cancel_and_error_handling(
     assert page.start_btn.isEnabled() is True
 
     window.close()
+
+
+def test_collector_page_target_spinbox_visible_and_stepper_controls(tmp_path: Path) -> None:
+    """Regression test: Target Jumlah Produk QSpinBox keeps visible lineEdit width (>50px) under QSS."""
+    app = _get_qapp()
+    test_root = tmp_path / "IsolatedTargetUiTest"
+    window = create_main_window(
+        theme_manager=ThemeManager("dark"),
+        test_mode=True,
+        test_data_dir=test_root,
+    )
+    try:
+        window.show()
+        window.navigate_to("collector")
+        app.processEvents()
+
+        page = window.collector_page
+        line_edit = page.target_spin.lineEdit()
+        assert line_edit is not None
+        assert page.target_spin.property("noSpinButtons") is True
+        assert line_edit.isVisible() is True
+        assert line_edit.width() > 50
+        assert page.target_spin.value() == 5
+        assert line_edit.text() == "5"
+
+        # Clicking '+' increments 5 -> 6 and updates visible text & validate_inputs()
+        page.keyword_input.setText("jam tangan pria")
+        page.plus_target_btn.click()
+        app.processEvents()
+        assert page.target_spin.value() == 6
+        assert line_edit.text() == "6"
+        assert line_edit.width() > 50
+        kw_plus, target_plus = page.validate_inputs()
+        assert kw_plus == "jam tangan pria"
+        assert target_plus == 6
+
+        # Clicking '-' decrements 6 -> 5 and updates visible text & validate_inputs()
+        page.minus_target_btn.click()
+        app.processEvents()
+        assert page.target_spin.value() == 5
+        assert line_edit.text() == "5"
+        assert line_edit.width() > 50
+        kw_minus, target_minus = page.validate_inputs()
+        assert kw_minus == "jam tangan pria"
+        assert target_minus == 5
+
+        # Also remains visible after toggling theme to light and back
+        window.apply_theme_mode("light", persist=False)
+        app.processEvents()
+        assert line_edit.width() > 50
+        assert line_edit.text() == "5"
+
+        # Settings QSpinBox keeps default spin behavior untouched
+        window.navigate_to("settings")
+        app.processEvents()
+        settings_spin = window.settings_page.default_target_spin
+        assert settings_spin.property("noSpinButtons") is not True
+        settings_le = settings_spin.lineEdit()
+        assert settings_le is not None
+        assert settings_le.width() > 30
+        assert settings_le.text() == "5"
+    finally:
+        window.close()

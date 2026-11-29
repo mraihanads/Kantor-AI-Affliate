@@ -1,4 +1,4 @@
-"""Official Google Drive API v3 client for uploading PNG product screenshots safely."""
+"""Official Google Drive API v3 client with automatic folder setup and safe PNG uploads."""
 
 from __future__ import annotations
 
@@ -10,8 +10,13 @@ from typing import Any
 from browser.session_manager import assert_not_session_artifact
 from collector.screenshot_manager import PNG_MAGIC_BYTES
 from integrations.google_auth import GoogleAuthManager, sanitize_google_error
-from utils.exceptions import DriveUploadError, SessionSecurityError
+from utils.exceptions import DriveUploadError, InvalidInputError, SessionSecurityError
 from utils.validator import extract_or_validate_drive_folder_id, slugify
+
+DEFAULT_DRIVE_FOLDER_NAME = "Shopee Product Collector"
+DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
+DRIVE_SPREADSHEET_MIME = "application/vnd.google-apps.spreadsheet"
+APP_IDENTIFIER_TAG = "shopee_product_collector"
 
 _FORBIDDEN_FILENAME_KEYWORDS = (
     "credential",
@@ -32,6 +37,7 @@ class DriveFolderInfo:
 
     folder_id: str
     name: str
+    created: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,24 +49,23 @@ class DriveUploadResult:
     web_view_link: str
 
 
+def _escape_drive_query_literal(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
 def assert_safe_screenshot_for_drive_upload(
     file_path: Path,
     screenshot_root: Path,
     session_dir: Path,
     credentials_dir: Path,
 ) -> Path:
-    """Strictly enforce that ONLY genuine PNG screenshots inside `output/screenshots/` can be uploaded.
-
-    Blocks cookies, Playwright session files, OAuth credentials/tokens, databases, and logs.
-    """
+    """Strictly enforce that ONLY genuine PNG screenshots inside `output/screenshots/` can be uploaded."""
     resolved_file = Path(file_path).resolve()
     resolved_screenshots = Path(screenshot_root).resolve()
     resolved_credentials = Path(credentials_dir).resolve()
 
-    # 1. Block session artifacts explicitly
     assert_not_session_artifact(resolved_file, session_dir)
 
-    # 2. Block anything inside credentials/
     try:
         resolved_file.relative_to(resolved_credentials)
         raise SessionSecurityError(
@@ -69,14 +74,12 @@ def assert_safe_screenshot_for_drive_upload(
     except ValueError:
         pass
 
-    # 3. Block sensitive filenames anywhere
     lowered_name = resolved_file.name.lower()
     if any(marker in lowered_name for marker in _FORBIDDEN_FILENAME_KEYWORDS):
         raise SessionSecurityError(
             f"Operasi ditolak demi keamanan: nama file '{resolved_file.name}' dilarang diunggah ke Google Drive."
         )
 
-    # 4. Require file to reside strictly within output/screenshots/
     try:
         resolved_file.relative_to(resolved_screenshots)
     except ValueError as exc:
@@ -84,7 +87,6 @@ def assert_safe_screenshot_for_drive_upload(
             "Operasi ditolak: hanya file screenshot produk di dalam direktori 'output/screenshots/' yang diizinkan diunggah."
         ) from exc
 
-    # 5. Require existing .png file with genuine PNG magic bytes
     if resolved_file.suffix.lower() != ".png":
         raise DriveUploadError(
             f"Hanya file gambar berformat .png yang dapat diunggah (diterima: '{resolved_file.suffix}')."
@@ -109,7 +111,7 @@ def assert_safe_screenshot_for_drive_upload(
 
 
 class GoogleDriveClient:
-    """Uploads product PNG screenshots to Google Drive (`Shopee Collector Images`) via Drive API v3."""
+    """Manages automatic Drive folder setup and PNG screenshot uploads via Drive API v3 (`drive.file`)."""
 
     def __init__(
         self,
@@ -158,24 +160,204 @@ class GoogleDriveClient:
             safe_err = sanitize_google_error(exc)
             self.logger.error(f"Tes koneksi Google Drive gagal: {safe_err}")
             raise DriveUploadError(
-                f"Gagal mengakses folder Google Drive ('{clean_folder_id}'): {safe_err}"
+                f"Gagal mengakses folder Google Drive: {safe_err}"
             ) from exc
 
         if meta.get("trashed"):
             raise DriveUploadError(
                 f"Folder Google Drive '{meta.get('name', clean_folder_id)}' berada di Trash."
             )
-        if meta.get("mimeType") != "application/vnd.google-apps.folder":
+        if meta.get("mimeType") != DRIVE_FOLDER_MIME:
             raise DriveUploadError(
                 "ID Google Drive yang diberikan bukan sebuah folder."
             )
 
         folder_name = str(meta.get("name") or clean_folder_id)
         self.logger.info(f"Koneksi Google Drive berhasil ke folder: '{folder_name}'")
-        return DriveFolderInfo(folder_id=clean_folder_id, name=folder_name)
+        return DriveFolderInfo(
+            folder_id=clean_folder_id,
+            name=folder_name,
+            created=False,
+        )
+
+    def find_existing_app_folder(
+        self, folder_name: str = DEFAULT_DRIVE_FOLDER_NAME
+    ) -> DriveFolderInfo | None:
+        """Find an existing non-trashed application folder in Google Drive to prevent duplicates."""
+        clean_name = (folder_name or DEFAULT_DRIVE_FOLDER_NAME).strip()
+        escaped = _escape_drive_query_literal(clean_name)
+        query = (
+            f"mimeType = '{DRIVE_FOLDER_MIME}' "
+            f"and name = '{escaped}' "
+            f"and trashed = false"
+        )
+        service = self._get_service()
+        try:
+            resp = (
+                service.files()
+                .list(
+                    q=query,
+                    fields="files(id, name, appProperties, trashed)",
+                    pageSize=10,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute()
+            )
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise DriveUploadError(
+                f"Gagal memeriksa folder aplikasi di Google Drive: {safe_err}"
+            ) from exc
+
+        candidates = [
+            f
+            for f in (resp.get("files") or [])
+            if isinstance(f, dict) and not f.get("trashed") and f.get("id")
+        ]
+        if not candidates:
+            return None
+
+        # Prefer folder explicitly tagged by this application if multiple match
+        tagged = next(
+            (
+                f
+                for f in candidates
+                if isinstance(f.get("appProperties"), dict)
+                and f["appProperties"].get("app") == APP_IDENTIFIER_TAG
+            ),
+            candidates[0],
+        )
+        fid = str(tagged["id"]).strip()
+        fname = str(tagged.get("name") or clean_name)
+        return DriveFolderInfo(folder_id=fid, name=fname, created=False)
+
+    def create_app_folder(
+        self, folder_name: str = DEFAULT_DRIVE_FOLDER_NAME
+    ) -> DriveFolderInfo:
+        """Create a dedicated Google Drive folder for product screenshots."""
+        clean_name = (folder_name or DEFAULT_DRIVE_FOLDER_NAME).strip()
+        service = self._get_service()
+        metadata = {
+            "name": clean_name,
+            "mimeType": DRIVE_FOLDER_MIME,
+            "appProperties": {
+                "app": APP_IDENTIFIER_TAG,
+                "role": "screenshots_folder",
+            },
+        }
+        try:
+            created = (
+                service.files()
+                .create(
+                    body=metadata,
+                    fields="id, name",
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            self.logger.error(f"Gagal membuat folder Google Drive otomatis: {safe_err}")
+            raise DriveUploadError(
+                f"Gagal membuat folder '{clean_name}' di Google Drive: {safe_err}"
+            ) from exc
+
+        fid = str(created.get("id") or "").strip()
+        if not fid:
+            raise DriveUploadError(
+                "Google Drive tidak mengembalikan ID folder saat pembuatan otomatis."
+            )
+        fname = str(created.get("name") or clean_name)
+        self.logger.info(f"Folder Google Drive dibuat otomatis: '{fname}'")
+        return DriveFolderInfo(folder_id=fid, name=fname, created=True)
+
+    def ensure_app_folder(
+        self,
+        configured_folder_id: str = "",
+        folder_name: str = DEFAULT_DRIVE_FOLDER_NAME,
+    ) -> DriveFolderInfo:
+        """Reuse valid saved/existing Google Drive folder or create it automatically without duplicates."""
+        candidate_id = (configured_folder_id or "").strip()
+        if candidate_id:
+            try:
+                existing_configured = self.test_connection(candidate_id)
+                return existing_configured
+            except (DriveUploadError, InvalidInputError) as exc:
+                self.logger.warning(
+                    f"Folder Drive tersimpan tidak lagi dapat diakses ({sanitize_google_error(exc)}); "
+                    "mencari atau menyiapkan folder otomatis..."
+                )
+
+        found = self.find_existing_app_folder(folder_name=folder_name)
+        if found is not None:
+            self.logger.info(
+                f"Menggunakan folder Google Drive yang sudah tersedia: '{found.name}'"
+            )
+            return found
+
+        return self.create_app_folder(folder_name=folder_name)
+
+    def is_file_active(self, file_id: str) -> bool:
+        """Check via Drive metadata that a file/spreadsheet exists and is not in Trash."""
+        clean_id = (file_id or "").strip()
+        if not clean_id:
+            return False
+        service = self._get_service()
+        try:
+            meta = (
+                service.files()
+                .get(
+                    fileId=clean_id,
+                    fields="id, trashed",
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+            return bool(meta.get("id")) and not bool(meta.get("trashed"))
+        except Exception:
+            return False
+
+    def find_existing_spreadsheet_file(self, title: str) -> tuple[str, str] | None:
+        """Find an existing non-trashed Google Spreadsheet created by this app in Drive."""
+        clean_title = (title or "").strip()
+        if not clean_title:
+            return None
+        escaped = _escape_drive_query_literal(clean_title)
+        query = (
+            f"mimeType = '{DRIVE_SPREADSHEET_MIME}' "
+            f"and name = '{escaped}' "
+            f"and trashed = false"
+        )
+        service = self._get_service()
+        try:
+            resp = (
+                service.files()
+                .list(
+                    q=query,
+                    fields="files(id, name, appProperties, trashed)",
+                    pageSize=10,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute()
+            )
+        except Exception:
+            return None
+
+        candidates = [
+            f
+            for f in (resp.get("files") or [])
+            if isinstance(f, dict) and not f.get("trashed") and f.get("id")
+        ]
+        if not candidates:
+            return None
+
+        chosen = candidates[0]
+        return str(chosen["id"]).strip(), str(chosen.get("name") or clean_title)
 
     def _file_exists_in_folder(self, service: Any, folder_id: str, filename: str) -> bool:
-        escaped_name = filename.replace("\\", "\\\\").replace("'", "\\'")
+        escaped_name = _escape_drive_query_literal(filename)
         query = f"'{folder_id}' in parents and name = '{escaped_name}' and trashed = false"
         resp = (
             service.files()
@@ -216,10 +398,7 @@ class GoogleDriveClient:
         folder_id: str,
         keyword: str = "",
     ) -> DriveUploadResult:
-        """Validate and upload a single product PNG screenshot to Google Drive.
-
-        Never fabricates a Drive link on failure.
-        """
+        """Validate and upload a single product PNG screenshot to Google Drive."""
         clean_folder_id = extract_or_validate_drive_folder_id(folder_id)
         safe_path = assert_safe_screenshot_for_drive_upload(
             file_path=Path(local_path),
@@ -260,7 +439,9 @@ class GoogleDriveClient:
             )
         except Exception as exc:
             safe_err = sanitize_google_error(exc)
-            self.logger.error(f"Gagal mengunggah screenshot '{safe_path.name}' ke Google Drive: {safe_err}")
+            self.logger.error(
+                f"Gagal mengunggah screenshot '{safe_path.name}' ke Google Drive: {safe_err}"
+            )
             raise DriveUploadError(
                 f"Upload screenshot ke Google Drive gagal: {safe_err}"
             ) from exc

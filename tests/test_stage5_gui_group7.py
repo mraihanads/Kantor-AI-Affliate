@@ -1,4 +1,4 @@
-"""Automated tests for Phase B Group 7: Settings Page, Theme Persistence, Safe Maintenance, and Cross-Page Integration."""
+"""Automated tests for Minimalist 'Pengaturan' Page (ToggleSwitches, Theme Persistence, Open Folder, Collector Integration)."""
 
 from __future__ import annotations
 
@@ -57,46 +57,29 @@ def _collect_settings_text(page: Any) -> str:
     parts = [
         page.status_badge.text(),
         page.feedback_label.text(),
-        page.app_info_value.text(),
-        page.env_info_value.text(),
         page.user_data_path_value.text(),
-        page.db_path_value.text(),
-        page.screenshot_dir_value.text(),
-        page.log_dir_value.text(),
-        page.session_summary_label.text(),
-        page.google_summary_label.text(),
-        page.storage_usage_label.text(),
     ]
     return "\n".join(parts)
 
 
-def test_settings_page_init_load_paths_open_folders_and_sanitization(
+def test_settings_page_minimalist_init_toggles_paths_and_sanitization(
     tmp_path: Path,
 ) -> None:
-    """Verify initialization, pre-existing config load, path displays, Open Folder actions, and zero secret exposure."""
+    """Verify minimalist Pengaturan loads persisted preferences, opens folders safely, and never leaks secrets."""
     app = _get_qapp()
     user_dir = tmp_path / "SettingsInitData"
 
-    # Pre-seed persisted user settings via ConfigService
     pre_svc = ConfigService(user_data_dir=user_dir)
     pre_svc.update_settings(
-        headless=True,
-        browser_channel="chrome",
-        session_mode="storage_state",
         cleanup_local_screenshots=True,
         auto_sync_google=False,
-        max_products_per_keyword=120,
         default_target_products=9,
-        max_scroll_attempts=22,
-        navigation_timeout_ms=42000,
-        action_timeout_ms=19000,
-        log_level="WARNING",
         theme_mode="light",
     )
 
     window = create_main_window(user_data_dir=user_dir)
 
-    # Seed local session & Google credentials containing secrets to verify Settings never exposes them
+    # Seed session & Google credentials containing secrets to verify Settings never exposes them
     state_seed = tmp_path / "seed_state.json"
     state_seed.write_text(
         json.dumps(
@@ -145,65 +128,34 @@ def test_settings_page_init_load_paths_open_folders_and_sanitization(
 
     window.show()
     window.navigate_to("settings")
-    assert _pump_until(app, lambda: not page.is_maintenance_busy)
+    app.processEvents()
 
-    # 1. Persisted Light Mode & settings loaded accurately
     assert window.current_page_key == "settings"
     assert window.theme_manager.mode == "light"
     assert page.default_target_spin.value() == 9
-    assert page.max_products_spin.value() == 120
-    assert page.max_scroll_spin.value() == 22
-    assert page.browser_channel_combo.currentData() == "chrome"
-    assert page.nav_timeout_spin.value() == 42000
-    assert page.action_timeout_spin.value() == 19000
-    assert page.log_level_combo.currentData() == "WARNING"
-    assert page.headless_checkbox.isChecked() is True
-    assert page.session_mode_combo.currentData() == "storage_state"
-    assert page.theme_combo.currentData() == "light"
     assert page.auto_sync_google_checkbox.isChecked() is False
     assert page.cleanup_screenshots_checkbox.isChecked() is True
+    assert page.dark_mode_toggle.isChecked() is False
     assert page.has_unsaved_changes is False
-    assert page.status_badge.text() == "Saved"
+    assert page.status_badge.text() == "Tersimpan"
 
-    # 2. Path displays match ConfigService paths
     cfg = window.config_service.get_config()
     assert Path(page.user_data_path_value.text()) == user_dir.resolve()
-    assert Path(page.db_path_value.text()) == cfg.db_path
-    assert Path(page.screenshot_dir_value.text()) == cfg.screenshot_dir
-    assert Path(page.log_dir_value.text()) == cfg.log_dir
 
-    # 3. Open Folder behavior (User Data, DB parent, Screenshots, Logs + failure handling)
-    assert page.open_user_data_folder() is True
-    assert page.open_database_folder() is True
+    page.open_data_folder_btn.click()
+    app.processEvents()
+    assert opened_dirs == [user_dir.resolve()]
     assert page.open_screenshot_folder() is True
-    assert page.open_log_folder() is True
-    assert opened_dirs == [
-        user_dir.resolve(),
-        cfg.db_path.parent.resolve(),
-        cfg.screenshot_dir.resolve(),
-        cfg.log_dir.resolve(),
-    ]
+    assert opened_dirs[-1] == cfg.screenshot_dir.resolve()
 
     open_succeeds["ok"] = False
     assert page.open_log_folder() is False
     assert "gagal" in page.feedback_label.text().lower()
 
-    # 4. Navigation shortcuts to Session & Google pages
-    page.goto_session_btn.click()
-    app.processEvents()
-    assert window.current_page_key == "session"
-
-    window.navigate_to("settings")
-    page.goto_google_btn.click()
-    app.processEvents()
-    assert window.current_page_key == "google"
-
-    # 5. Sensitive data sanitization
-    window.navigate_to("settings")
     ui_text = _collect_settings_text(page)
     assert HIDDEN_COOKIE not in ui_text
     assert HIDDEN_SECRET not in ui_text
-    assert "storage_state.json" not in page.user_data_path_value.text()
+    assert "storage_state.json" not in ui_text
     assert "google_credentials.json" not in ui_text
 
     window.close()
@@ -213,48 +165,34 @@ def test_save_reset_validation_failed_save_and_theme_persistence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify Save Settings, Reset Changes, Invalid settings rejection, Failed save handling, and Theme persistence."""
     app = _get_qapp()
     user_dir = tmp_path / "SettingsSaveResetData"
     window = create_main_window(user_data_dir=user_dir)
     window.show()
     window.navigate_to("settings")
     page = window.settings_page
-    assert _pump_until(app, lambda: not page.is_maintenance_busy)
+    app.processEvents()
 
-    # 1. Modify form controls -> dirty state -> Reset Changes restores saved values
     assert page.default_target_spin.value() == 5
     page.default_target_spin.setValue(18)
-    page.headless_checkbox.setChecked(True)
+    page.auto_sync_google_checkbox.setChecked(False)
     assert page.has_unsaved_changes is True
-    assert page.status_badge.text() == "Unsaved Changes"
+    assert page.status_badge.text() == "Belum Disimpan"
 
     page.reset_changes_btn.click()
     app.processEvents()
     assert page.has_unsaved_changes is False
     assert page.default_target_spin.value() == 5
-    assert page.headless_checkbox.isChecked() is False
-    assert page.status_badge.text() == "Saved"
+    assert page.auto_sync_google_checkbox.isChecked() is True
+    assert page.status_badge.text() == "Tersimpan"
 
-    # 2. Invalid settings rejection (default_target > max_products & invalid parameter via ConfigService)
-    page.max_products_spin.setValue(10)
-    page.default_target_spin.setValue(25)
-    assert page.save_settings() is False
-    assert page.status_badge.text() == "Validation Error"
-    assert window.config_service.get_config().max_products_per_keyword == 500
-
-    assert page.save_settings(
-        default_target_products=5,
-        max_products_per_keyword=100,
-        browser_channel="invalid_browser",
-    ) is False
-    assert page.status_badge.text() == "Validation Error"
+    assert page.save_settings(browser_channel="invalid_browser") is False
+    assert page.status_badge.text() == "Input Tidak Valid"
 
     with pytest.raises(InvalidInputError):
         window.config_service.update_settings(navigation_timeout_ms=200)
 
-    # 3. Failed save handling (disk write error with secret in exception text -> sanitized & no crash)
-    page.reset_unsaved_changes()
+    # Disk write failure with secret in exception text -> sanitized & no crash
     page.default_target_spin.setValue(8)
 
     def _failing_update(**_kw: Any) -> Any:
@@ -264,55 +202,46 @@ def test_save_reset_validation_failed_save_and_theme_persistence(
 
     monkeypatch.setattr(window.config_service, "update_settings", _failing_update)
     assert page.save_settings() is False
-    assert page.status_badge.text() == "Save Failed"
+    assert page.status_badge.text() == "Gagal Menyimpan"
     assert HIDDEN_TOKEN not in _collect_settings_text(page)
     assert HIDDEN_SECRET not in _collect_settings_text(page)
     monkeypatch.undo()
 
-    # 4. Valid Save Settings + Theme change to Light Mode -> persists across restart!
-    page.max_products_spin.setValue(75)
+    # Valid Save Settings + Toggle to Light Mode -> persists across restart!
     page.default_target_spin.setValue(12)
-    page.max_scroll_spin.setValue(18)
-    page.headless_checkbox.setChecked(True)
-    page.theme_combo.setCurrentIndex(page.theme_combo.findData("light"))
+    page.dark_mode_toggle.setChecked(False)
     assert page.save_settings() is True
-    assert page.status_badge.text() == "Saved"
+    assert page.status_badge.text() == "Tersimpan"
     assert window.theme_manager.mode == "light"
 
-    # Toggling theme from Sidebar also syncs Settings combo & persists back to 'dark'
+    # Toggling theme from Sidebar syncs Settings toggle & persists
     window.toggle_theme()
     assert window.theme_manager.mode == "dark"
-    assert page.theme_combo.currentData() == "dark"
+    assert page.dark_mode_toggle.isChecked() is True
     assert window.config_service.get_config().theme_mode == "dark"
 
-    # Switch to Light via Sidebar and verify a brand-new MainWindow restores Light Mode
     window.toggle_theme()
     assert window.config_service.get_config().theme_mode == "light"
     window.close()
 
     window2 = create_main_window(user_data_dir=user_dir)
     window2.show()
-    assert _pump_until(app, lambda: not window2.settings_page.is_maintenance_busy)
+    app.processEvents()
     assert window2.theme_manager.mode == "light"
     assert window2.settings_page.default_target_spin.value() == 12
-    assert window2.settings_page.max_products_spin.value() == 75
     window2.close()
 
 
-def test_collector_integration_and_safe_temp_file_maintenance(
+def test_collector_integration_and_config_service_safe_temp_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify CollectorPage reacts to Settings changes (default target, max limit, auto_sync_google) and safe temp cleanup."""
     app = _get_qapp()
     user_dir = tmp_path / "SettingsCollectorMaintData"
-    confirm_reply = {"ok": False}
 
     window = create_main_window(user_data_dir=user_dir)
     page = window.settings_page
-    page._confirm_fn = lambda _t, _m: confirm_reply["ok"]
 
-    # Seed real product, screenshot, session, credentials, AND leftover .tmp files
     cfg = window.config_service.get_config()
     db = ProductDatabase(cfg.db_path)
     db.insert_product(
@@ -326,7 +255,7 @@ def test_collector_integration_and_safe_temp_file_maintenance(
     real_png = cfg.screenshot_dir / "sepatu" / "keep_001.png"
     real_png.parent.mkdir(parents=True, exist_ok=True)
     img = QImage(100, 100, QImage.Format.Format_ARGB32)
-    img.fill(QColor("#5CE67E"))
+    img.fill(QColor("#635BFF"))
     assert img.save(str(real_png), "PNG")
 
     seed_state = tmp_path / "shopee.json"
@@ -343,46 +272,24 @@ def test_collector_integration_and_safe_temp_file_maintenance(
     )
     window.session_service.import_storage_state(seed_state)
 
+    # ConfigService safe temp cleanup still preserved in backend
     temp_1 = cfg.session_dir / ".tmp_sess_stale1"
-    temp_2 = cfg.google_credentials_path.parent / ".tmp_gtok_stale2"
-    temp_3 = user_dir / "orphan_write.tmp"
-    for tf in (temp_1, temp_2, temp_3):
-        tf.write_bytes(b"temporary leftover bytes")
-
-    window.show()
-    window.navigate_to("settings")
-    assert _pump_until(app, lambda: not page.is_maintenance_busy)
-    assert "Screenshots: 1 file" in page.storage_usage_label.text()
-    assert "Temporary (.tmp): 3 file" in page.storage_usage_label.text()
-
-    # 1. Cancel Clear Temporary Files -> keeps .tmp files intact
-    confirm_reply["ok"] = False
-    assert page.clear_temporary_files() is False
-    assert temp_1.exists() and temp_2.exists() and temp_3.exists()
-
-    # 2. Confirm Clear Temporary Files -> deletes ONLY .tmp files; preserves DB, PNG, and Session!
-    confirm_reply["ok"] = True
-    assert page.clear_temporary_files() is True
-    assert _pump_until(app, lambda: not page.is_maintenance_busy)
+    temp_1.write_bytes(b"temporary leftover bytes")
+    removed_count = window.config_service.clear_temporary_files()
+    assert removed_count == 1
     assert not temp_1.exists()
-    assert not temp_2.exists()
-    assert not temp_3.exists()
-    assert "Temporary (.tmp): 0 file" in page.storage_usage_label.text()
-    assert len(window.collector_service.list_products()) == 1
     assert real_png.exists()
     assert cfg.storage_state_path.exists()
 
-    # 3. Collector Settings Integration: update default_target=11, max_products=60, auto_sync_google=False
-    page.max_products_spin.setValue(60)
+    window.show()
+    window.navigate_to("settings")
     page.default_target_spin.setValue(11)
     page.auto_sync_google_checkbox.setChecked(False)
     assert page.save_settings() is True
 
     c_page = window.collector_page
-    assert c_page.target_spin.maximum() == 60
     assert c_page.target_spin.value() == 11
 
-    # Verify auto_sync_google=False prevents CollectorWorker from calling GoogleService.sync_products
     sync_called: list[bool] = []
     monkeypatch.setattr(
         window.google_service,
@@ -430,7 +337,6 @@ def test_collector_integration_and_safe_temp_file_maintenance(
         app,
         lambda: c_page.state_badge.text() == "Completed" and not c_page.is_collecting,
     )
-    assert sync_called == []  # Respected auto_sync_google=False!
+    assert sync_called == []
 
     window.close()
-    assert page._maint_thread is None

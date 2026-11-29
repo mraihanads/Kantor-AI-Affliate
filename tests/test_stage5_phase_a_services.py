@@ -179,7 +179,12 @@ def test_google_auth_import_credentials_and_oauth_timeout_handling(
 
     cred_dest = tmp_path / "appdata" / "credentials" / "google_credentials.json"
     token_dest = tmp_path / "appdata" / "credentials" / "google_token.json"
-    auth_mgr = GoogleAuthManager(cred_dest, token_dest, logger)
+    auth_mgr = GoogleAuthManager(
+        cred_dest,
+        token_dest,
+        logger,
+        bundled_oauth_path=tmp_path / "no_bundled_oauth.json",
+    )
 
     # Reject remote URL import
     with pytest.raises(SessionSecurityError):
@@ -206,18 +211,32 @@ def test_google_auth_import_credentials_and_oauth_timeout_handling(
     assert SECRET_CLIENT_VAL not in log_content
     assert SECRET_ACCESS_TOKEN not in log_content
 
-    # Test OAuth local server timeout handling
+    # Test OAuth local server timeout handling (TimeoutError and WSGITimeoutError)
     import google_auth_oauthlib.flow as flow_mod
+
+    assert auth_mgr.resolve_client_config().source == "credentials_file"
+    timeout_exc_factory = {"exc": TimeoutError("OAuth browser wait timed out")}
 
     class _TimeoutFlow:
         def run_local_server(self, **kwargs: Any) -> Any:
             assert kwargs.get("timeout_seconds") == 30
-            raise TimeoutError("OAuth browser wait timed out")
+            raise timeout_exc_factory["exc"]
 
     monkeypatch.setattr(
         flow_mod.InstalledAppFlow,
         "from_client_secrets_file",
         lambda *_a, **_kw: _TimeoutFlow(),
+    )
+    monkeypatch.setattr(
+        flow_mod.InstalledAppFlow,
+        "from_client_config",
+        lambda *_a, **_kw: _TimeoutFlow(),
+    )
+    with pytest.raises(GoogleAuthError, match="Waktu tunggu"):
+        auth_mgr.connect_interactive(open_browser=False, timeout_seconds=30)
+
+    timeout_exc_factory["exc"] = flow_mod.WSGITimeoutError(
+        "Timed out waiting for response from authorization server"
     )
     with pytest.raises(GoogleAuthError, match="Waktu tunggu"):
         auth_mgr.connect_interactive(open_browser=False, timeout_seconds=30)

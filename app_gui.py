@@ -20,7 +20,12 @@ from services.config_service import ConfigService
 from services.google_service import GoogleService
 from services.session_service import SessionService
 from utils.logger import setup_logger
-from utils.paths import get_bundle_dir, is_frozen
+from utils.paths import (
+    assert_no_reparse_in_path_components,
+    get_bundle_dir,
+    is_frozen,
+    is_test_mode,
+)
 
 
 class _WindowedNullStream:
@@ -50,6 +55,17 @@ def parse_gui_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Opsional: direktori data kustom (default: %%LOCALAPPDATA%%\\ShopeeAffiliateCollector).",
     )
     parser.add_argument(
+        "--test-mode",
+        action="store_true",
+        help="Aktifkan isolated test mode eksplisit (data terpisah di %%LOCALAPPDATA%%\\ShopeeAffiliateCollector_Test atau --test-data-dir).",
+    )
+    parser.add_argument(
+        "--test-data-dir",
+        type=str,
+        default="",
+        help="Opsional: direktori data khusus untuk isolated test mode (otomatis mengaktifkan --test-mode).",
+    )
+    parser.add_argument(
         "--smoke-test-ms",
         type=int,
         default=0,
@@ -61,9 +77,16 @@ def parse_gui_args(argv: list[str] | None = None) -> argparse.Namespace:
 def create_main_window(
     user_data_dir: Path | None = None,
     theme_manager: ThemeManager | None = None,
+    *,
+    test_mode: bool | None = None,
+    test_data_dir: str | Path | None = None,
 ) -> MainWindow:
     """Initialize Desktop services, attach GUI log bridge, and construct MainWindow."""
-    config_service = ConfigService(user_data_dir=user_data_dir)
+    config_service = ConfigService(
+        user_data_dir=user_data_dir,
+        test_mode=test_mode,
+        test_data_dir=test_data_dir,
+    )
     cfg = config_service.get_config()
 
     logger = setup_logger(
@@ -71,10 +94,16 @@ def create_main_window(
         level=cfg.log_level,
         logger_name="shopee_collector_gui",
         console_output=True,
+        test_mode=cfg.test_mode,
+        allowed_root_dir=cfg.base_dir if cfg.test_mode else None,
     )
     log_bridge = attach_gui_log_bridge(logger)
 
-    db = ProductDatabase(cfg.db_path)
+    db = ProductDatabase(
+        cfg.db_path,
+        test_mode=cfg.test_mode,
+        allowed_root_dir=cfg.base_dir if cfg.test_mode else None,
+    )
     session_service = SessionService(config_service=config_service, logger=logger)
     google_service = GoogleService(config_service=config_service, db=db, logger=logger)
     collector_service = CollectorService(
@@ -102,7 +131,13 @@ def create_main_window(
         theme_manager=active_theme,
         log_bridge=log_bridge,
     )
-    logger.info(f"Desktop GUI initialized (Data Dir: {config_service.user_data_dir})")
+    if cfg.test_mode:
+        window.setWindowTitle(f"{window.windowTitle()} [ISOLATED TEST MODE]")
+        logger.info(
+            f"[ISOLATED TEST MODE] Desktop GUI initialized (Data Dir: {config_service.user_data_dir})"
+        )
+    else:
+        logger.info(f"Desktop GUI initialized (Data Dir: {config_service.user_data_dir})")
     return window
 
 
@@ -120,9 +155,29 @@ def main(argv: list[str] | None = None) -> int:
     theme_manager = ThemeManager("dark")
     theme_manager.apply(app, "dark")
 
-    custom_dir = Path(args.user_data_dir).resolve() if args.user_data_dir.strip() else None
+    raw_custom_dir = Path(args.user_data_dir.strip()).expanduser() if args.user_data_dir.strip() else None
+    custom_test_dir = args.test_data_dir.strip() or None
+    explicit_test_mode: bool | None = (
+        True if (args.test_mode or custom_test_dir is not None) else None
+    )
     try:
-        window = create_main_window(user_data_dir=custom_dir, theme_manager=theme_manager)
+        resolved_test_mode = is_test_mode(explicit_test_mode)
+        if resolved_test_mode and raw_custom_dir is not None:
+            assert_no_reparse_in_path_components(raw_custom_dir, context="user_data_dir")
+        if resolved_test_mode and custom_test_dir is not None:
+            assert_no_reparse_in_path_components(Path(custom_test_dir).expanduser(), context="test_data_dir")
+        custom_dir = raw_custom_dir.resolve() if raw_custom_dir is not None else None
+        if custom_dir is not None and custom_test_dir is not None:
+            if custom_dir != Path(custom_test_dir).expanduser().resolve():
+                raise ValueError(
+                    "Argumen ambigu: --user-data-dir dan --test-data-dir tidak boleh berbeda."
+                )
+        window = create_main_window(
+            user_data_dir=custom_dir,
+            theme_manager=theme_manager,
+            test_mode=resolved_test_mode,
+            test_data_dir=custom_test_dir,
+        )
     except Exception as exc:  # noqa: BLE001
         safe_msg = sanitize_gui_log_text(exc)
         if args.smoke_test_ms <= 0:
@@ -138,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.smoke_test_ms > 0:
         def _execute_smoke_checks() -> None:
             pages_visited: list[str] = []
-            for key in ("dashboard", "collector", "products", "session", "google", "settings"):
+            for key in ("dashboard", "collector", "products", "history", "session", "google", "settings"):
                 window.navigate_to(key)
                 pages_visited.append(window.current_page_key)
 

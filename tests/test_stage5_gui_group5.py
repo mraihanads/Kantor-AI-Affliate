@@ -1,4 +1,4 @@
-"""Automated tests for Phase B Kelompok 5: Shopee Session Page (status, import, async validation, remove)."""
+"""Automated tests for Simplified Shopee Session Page (one-click browser login, import, validate, remove)."""
 
 from __future__ import annotations
 
@@ -93,8 +93,43 @@ def _make_window(tmp_path: Path, name: str, picker: Any = None, confirm: Any = N
     return window
 
 
-def test_session_page_missing_session_and_invalid_file_and_import_flow(tmp_path: Path) -> None:
+def test_one_click_interactive_browser_login_flow(tmp_path: Path, monkeypatch: Any) -> None:
+    """Verify beginner-friendly 'Login Shopee via Browser' + 'Saya Sudah Selesai Login' flow."""
     app = _get_qapp()
+    window = _make_window(tmp_path, "SessionBrowserLoginData")
+    page = window.session_page
+    mgr = window.session_service.session_manager
+
+    def _mock_configure_profile(
+        output_fn: Any = print,
+        confirm_callback: Any = None,
+    ) -> AuthCheckResult:
+        output_fn("Membuka profil browser...")
+        mgr.browser_profile_dir.mkdir(parents=True, exist_ok=True)
+        (mgr.browser_profile_dir / "Preferences").write_text("{}", encoding="utf-8")
+        confirmed = confirm_callback() if confirm_callback is not None else True
+        if not confirmed:
+            return AuthCheckResult(False, False, "Cancelled", "Login dibatalkan.")
+        mgr._write_metadata(auth_status="Authenticated", verified=True)
+        return AuthCheckResult(True, False, "Authenticated", "Login Shopee berhasil.")
+
+    monkeypatch.setattr(mgr, "configure_browser_profile_session", _mock_configure_profile)
+
+    assert page.start_interactive_login() is True
+    assert _pump_until(app, lambda: page._awaiting_login_confirm is True)
+    assert page.login_prompt_frame.isVisible() is True
+    assert page.confirm_login_btn.isEnabled() is True
+
+    page.confirm_login_btn.click()
+    assert _pump_until(app, lambda: not page.is_busy and page._thread is None)
+
+    assert page.validation_badge.text() == "Validation Success"
+    assert page.status_badge.text() == "Authenticated"
+    assert "Terhubung" in window.dashboard_page.shopee_status_card.badge_label.text()
+    window.close()
+
+
+def test_session_page_missing_session_and_invalid_file_and_import_flow(tmp_path: Path) -> None:
     chosen: dict[str, str] = {"path": ""}
     confirms: list[str] = []
     answer = {"value": True}
@@ -106,34 +141,27 @@ def test_session_page_missing_session_and_invalid_file_and_import_flow(tmp_path:
     window = _make_window(tmp_path, "SessionImportData", picker=lambda: chosen["path"], confirm=_confirm)
     page = window.session_page
 
-    # Missing session status
     assert window.current_page_key == "session"
     assert page.status_badge.text() == "Not Configured"
     assert page.profile_value.text() == "Tidak ditemukan"
     assert page.storage_value.text() == "Tidak ditemukan"
     assert page.validation_badge.text() == "Belum Divalidasi"
-    assert page.collector_hint_visible if hasattr(page, "collector_hint_visible") else True
     assert window.collector_page.session_hint_label.isHidden() is False
 
-    # Validate without a session never opens a browser
     assert page.validate_session() is False
     assert page.validation_badge.text() == "Not Configured"
     assert page.is_busy is False
 
-    # Remove without a session is refused
     assert page.remove_session() is False
     assert confirms == []
 
-    # Collector refuses to start without a usable session
     window.collector_page.keyword_input.setText("sepatu")
     assert window.collector_page.start_collection() is False
     assert "Sesi Shopee belum tersedia" in window.collector_page.validation_error_label.text()
 
-    # File picker cancelled
     chosen["path"] = ""
     assert page.import_session() is False
 
-    # Invalid JSON file is rejected before any write
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
     chosen["path"] = str(bad)
@@ -141,12 +169,10 @@ def test_session_page_missing_session_and_invalid_file_and_import_flow(tmp_path:
     assert "ditolak" in page.feedback_label.text().lower()
     assert window.session_service.has_any_session_data() is False
 
-    # Remote URL is rejected
     chosen["path"] = "https://evil.example.com/state.json"
     assert page.import_session() is False
     assert window.session_service.has_any_session_data() is False
 
-    # Valid import (no existing session -> no confirmation)
     good = _write_state(tmp_path / "good.json")
     chosen["path"] = str(good)
     assert page.import_session() is True
@@ -155,11 +181,9 @@ def test_session_page_missing_session_and_invalid_file_and_import_flow(tmp_path:
     assert page.storage_value.text() == "Tersedia"
     assert "berhasil diimpor" in page.feedback_label.text()
 
-    # Dashboard + header + collector refreshed through session_changed
-    assert window.dashboard_page.shopee_status_card.badge_label.text().startswith("Imported")
+    assert "Sesi Tersimpan" in window.dashboard_page.shopee_status_card.badge_label.text()
     assert window.collector_page.session_hint_label.isHidden() is True
 
-    # Overwrite: cancel keeps original bytes
     store = window.config_service.get_config().storage_state_path
     original_bytes = store.read_bytes()
     other = _write_state(tmp_path / "other.json", "ANOTHER_FAKE_VALUE_999")
@@ -169,12 +193,10 @@ def test_session_page_missing_session_and_invalid_file_and_import_flow(tmp_path:
     assert confirms == ["Ganti Sesi yang Ada?"]
     assert store.read_bytes() == original_bytes
 
-    # Overwrite: confirm replaces
     answer["value"] = True
     assert page.import_session() is True
     assert store.read_bytes() != original_bytes
 
-    # No raw session data anywhere in UI
     text = _all_page_text(page)
     assert SECRET_COOKIE_VALUE not in text
     assert "ANOTHER_FAKE_VALUE_999" not in text
@@ -213,12 +235,11 @@ def test_session_validation_async_results_timeout_and_lifecycle(tmp_path: Path, 
         outcome["kind"] = kind
         outcome["result"] = result
         assert page.validate_session() is True
-        # GUI stays responsive and shows real busy state while the worker is blocked
         assert page.validation_badge.text() == "Validating..."
         assert page.is_busy is True
         assert page.validate_btn.isEnabled() is False
         assert page.import_btn.isEnabled() is False
-        assert page.validate_session() is False  # no duplicate task
+        assert page.validate_session() is False
         app.processEvents()
         gate.set()
         assert _pump_until(app, lambda: not page.is_busy and page._thread is None)
@@ -247,18 +268,16 @@ def test_session_validation_async_results_timeout_and_lifecycle(tmp_path: Path, 
     assert "LEAKED_TOKEN" not in _all_page_text(page)
     assert "LEAKED_COOKIE" not in _all_page_text(page)
 
-    # Collector blocked while a session task runs; session blocked while collector runs
     gate.clear()
     outcome["kind"] = "ok"
     outcome["result"] = AuthCheckResult(True, False, "Authenticated", "ok")
     assert page.validate_session() is True
     window.collector_page.keyword_input.setText("sepatu")
     assert window.collector_page.start_collection() is False
-    assert "Shopee Session" in window.collector_page.validation_error_label.text()
+    assert "Koneksi Shopee" in window.collector_page.validation_error_label.text()
     gate.set()
     assert _pump_until(app, lambda: not page.is_busy)
 
-    # Safe shutdown while a task is running waits for it (no QThread destroyed warning)
     gate.clear()
     assert page.validate_session() is True
     threading.Timer(0.15, gate.set).start()
@@ -274,7 +293,6 @@ def test_remove_session_confirmation_success_failure_and_isolation(tmp_path: Pat
     window = _make_window(tmp_path, "SessionRemoveData", confirm=lambda t, x: answer["value"])
     page = window.session_page
 
-    # Product data must survive removal
     db = ProductDatabase(window.config_service.get_config().db_path)
     db.insert_product(
         ProductRecord(keyword="sepatu", product_title="Sepatu Aman", collection_status="collected")
@@ -288,13 +306,12 @@ def test_remove_session_confirmation_success_failure_and_isolation(tmp_path: Pat
     store = window.config_service.get_config().storage_state_path
     assert store.exists()
 
-    # Cancel confirmation -> nothing removed
     assert page.remove_session() is False
     assert store.exists()
     assert "dibatalkan" in page.feedback_label.text()
 
-    # Failure path (e.g. locked profile) shows a safe error and keeps UI consistent
     answer["value"] = True
+
     def _boom() -> None:
         raise PermissionError(r"C:\secret\path\session\storage_state.json " + SECRET_COOKIE_VALUE)
 
@@ -307,18 +324,16 @@ def test_remove_session_confirmation_success_failure_and_isolation(tmp_path: Pat
     assert store.exists()
     monkeypatch.undo()
 
-    # Success path
     assert page.remove_session() is True
     assert _pump_until(app, lambda: not page.is_busy and page._thread is None)
     assert not store.exists()
     assert page.status_badge.text() == "Not Configured"
     assert page.validation_badge.text() == "Belum Divalidasi"
-    assert window.dashboard_page.shopee_status_card.badge_label.text() == "Not Configured"
+    assert "Belum Terhubung" in window.dashboard_page.shopee_status_card.badge_label.text()
     assert window.collector_page.session_hint_label.isHidden() is False
     window.collector_page.keyword_input.setText("sepatu")
     assert window.collector_page.start_collection() is False
 
-    # Products, screenshots and Google credentials untouched
     assert len(window.collector_service.list_products()) == 1
     assert shot.exists()
 
@@ -332,7 +347,7 @@ def test_session_page_theme_navigation_and_close_cleanup(tmp_path: Path) -> None
     assert window.theme_manager.mode == "light"
     window.session_page.set_theme_mode("light")
     window.toggle_theme()
-    for key in ("dashboard", "collector", "products", "session", "settings"):
+    for key in ("dashboard", "collector", "products", "history", "session", "settings"):
         window.navigate_to(key)
         app.processEvents()
     window.navigate_to("session")

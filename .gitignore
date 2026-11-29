@@ -6,8 +6,12 @@
 # Google OAuth 2.0 Credentials & Tokens (NEVER commit credentials or OAuth tokens)
 credentials/*
 !credentials/.gitkeep
+config/google_oauth_client.json
+*google_oauth_client*.json
 *google_credentials*.json
 *google_token*.json
+*google_toke*.json
+*google_meta*.json
 *client_secret*.json
 *oauth_token*.json
 
@@ -18,6 +22,7 @@ session/*
 browser_profile/
 playwright/.auth/
 *storage_state*.json
+*session_meta*.json
 *.cookies.json
 
 # Local SQLite Database
@@ -32,6 +37,7 @@ output/screenshots/*
 !output/screenshots/.gitkeep
 logs/*.log
 !logs/.gitkeep
+*.log
 
 # Python Bytecode & Virtual Environments
 __pycache__/
@@ -42,6 +48,14 @@ venv/
 env/
 .pytest_cache/
 
-# PyInstaller Packaging Artifacts
+# PyInstaller Packaging Artifacts & Release Archives
 build/
 dist/
+release/
+*.zip
+
+# Local EXE Test Data, Smoke Artifacts, & Backups
+_exe_*/
+smoke_verification.json
+*.bak
+*.bak.*

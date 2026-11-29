@@ -17,7 +17,15 @@ from config import (
     upsert_env_variable,
 )
 from utils.exceptions import InvalidInputError
-from utils.paths import get_user_data_dir, is_frozen
+from utils.paths import (
+    assert_no_reparse_in_path_components,
+    assert_not_production_path,
+    assert_path_within_test_root,
+    get_test_user_data_dir,
+    get_user_data_dir,
+    is_frozen,
+    is_test_mode,
+)
 from utils.validator import (
     extract_or_validate_drive_folder_id,
     extract_or_validate_spreadsheet_id,
@@ -53,16 +61,56 @@ class ConfigService:
     or touching developer workspace `.env` files.
     """
 
-    def __init__(self, user_data_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        user_data_dir: Path | None = None,
+        *,
+        test_mode: bool | None = None,
+        test_data_dir: str | Path | None = None,
+    ) -> None:
         self._lock = threading.RLock()
-        self._user_data_dir = (
-            Path(user_data_dir).resolve()
-            if user_data_dir is not None
-            else get_user_data_dir(ensure_exists=True)
+        has_explicit_test_dir = test_data_dir is not None and bool(str(test_data_dir).strip())
+        if test_mode is False and has_explicit_test_dir:
+            raise ValueError(
+                "Konfigurasi ambigu: test_data_dir tidak boleh diberikan saat test_mode=False."
+            )
+        self._test_mode = is_test_mode(True if has_explicit_test_dir else test_mode)
+        if user_data_dir is not None and has_explicit_test_dir:
+            raw_u = Path(user_data_dir).expanduser()
+            raw_t = Path(str(test_data_dir).strip()).expanduser()
+            if self._test_mode:
+                assert_no_reparse_in_path_components(raw_u, context="user_data_dir")
+                assert_no_reparse_in_path_components(raw_t, context="test_data_dir")
+            if raw_u.resolve() != raw_t.resolve():
+                raise ValueError(
+                    "Konfigurasi ambigu: user_data_dir dan test_data_dir mengarah ke direktori yang berbeda."
+                )
+
+        if user_data_dir is not None:
+            raw_dir = Path(user_data_dir).expanduser()
+            if self._test_mode:
+                assert_no_reparse_in_path_components(raw_dir, context="user_data_dir")
+                self._user_data_dir = assert_not_production_path(raw_dir, context="user_data_dir")
+            else:
+                self._user_data_dir = raw_dir.resolve()
+        elif self._test_mode:
+            self._user_data_dir = get_test_user_data_dir(
+                test_data_dir=test_data_dir,
+                ensure_exists=True,
+            )
+        else:
+            self._user_data_dir = get_user_data_dir(ensure_exists=True)
+
+        self._config = AppConfig.for_desktop(
+            user_data_dir=self._user_data_dir,
+            test_mode=self._test_mode,
         )
-        self._config = AppConfig.for_desktop(user_data_dir=self._user_data_dir)
         self._config.validate()
         self._listeners: list[Callable[[AppConfig], None]] = []
+
+    @property
+    def is_test_mode(self) -> bool:
+        return self._test_mode
 
     @property
     def user_data_dir(self) -> Path:
@@ -89,7 +137,10 @@ class ConfigService:
     def reload(self) -> AppConfig:
         """Reload configuration from `<user_data_dir>/.env` and notify listeners."""
         with self._lock:
-            new_cfg = AppConfig.for_desktop(user_data_dir=self._user_data_dir)
+            new_cfg = AppConfig.for_desktop(
+                user_data_dir=self._user_data_dir,
+                test_mode=self._test_mode,
+            )
             new_cfg.validate()
             self._config = new_cfg
             listeners = list(self._listeners)
@@ -125,6 +176,46 @@ class ConfigService:
     def clear_drive_folder_id(self) -> AppConfig:
         """Clear configured Google Drive Folder ID from user `.env`."""
         return self._write_key_and_reload("GOOGLE_DRIVE_FOLDER_ID", "")
+
+    def clear_google_resource_ids(self) -> AppConfig:
+        """Clear both Google Drive Folder ID and Spreadsheet ID from user `.env` atomically."""
+        with self._lock:
+            upsert_env_variable(
+                self._config.env_file_path,
+                "GOOGLE_DRIVE_FOLDER_ID",
+                "",
+                update_os_environ=False,
+            )
+            upsert_env_variable(
+                self._config.env_file_path,
+                "GOOGLE_SPREADSHEET_ID",
+                "",
+                update_os_environ=False,
+            )
+            return self.reload()
+
+    def set_oauth_client_config(
+        self,
+        client_id: str,
+        client_secret: str = "",
+    ) -> AppConfig:
+        """Persist application-level Google OAuth Desktop public client configuration."""
+        clean_id = (client_id or "").strip()
+        clean_secret = (client_secret or "").strip()
+        with self._lock:
+            upsert_env_variable(
+                self._config.env_file_path,
+                "GOOGLE_OAUTH_CLIENT_ID",
+                clean_id,
+                update_os_environ=False,
+            )
+            upsert_env_variable(
+                self._config.env_file_path,
+                "GOOGLE_OAUTH_CLIENT_SECRET",
+                clean_secret,
+                update_os_environ=False,
+            )
+            return self.reload()
 
     def update_settings(
         self,
@@ -237,7 +328,16 @@ class ConfigService:
             raw_sdir = str(screenshot_dir).strip()
             if not raw_sdir:
                 raise InvalidInputError("Path direktori screenshot tidak boleh kosong.")
-            resolved_shot = Path(raw_sdir).expanduser().resolve()
+            cand_shot = Path(raw_sdir).expanduser()
+            raw_shot = cand_shot if cand_shot.is_absolute() else (self._user_data_dir / cand_shot)
+            if self._test_mode:
+                resolved_shot = assert_path_within_test_root(
+                    raw_shot,
+                    self._user_data_dir,
+                    context="screenshot_dir",
+                )
+            else:
+                resolved_shot = raw_shot.resolve()
             updates["SCREENSHOT_DIR"] = str(resolved_shot)
 
         if not updates:

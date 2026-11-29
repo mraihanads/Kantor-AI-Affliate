@@ -1,20 +1,22 @@
-"""Product Collector GUI page with QObject+QThread worker, Review Gate, Manual Link Gate, progress, and live log."""
+"""Minimalist 'Collect Produk' page with QThread worker, Review Gate, Manual Link Gate, and concise progress."""
 
 from __future__ import annotations
 
 import time
 from typing import Callable
+
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -83,7 +85,6 @@ class CollectorWorker(QObject):
         def _on_stage(stage_msg: str) -> None:
             safe_stage = sanitize_gui_log_text(stage_msg)
             self.status_changed.emit(safe_stage)
-            # Indeterminate progress while initializing browser, searching, or syncing Google
             if collected_so_far == 0 or "Google" in safe_stage:
                 self.progress_changed.emit(0, 0, collected_so_far, self._target_count)
 
@@ -93,9 +94,8 @@ class CollectorWorker(QObject):
             nonlocal collected_so_far
             collected_so_far = current_idx
             self.status_changed.emit(
-                f"Mengumpulkan produk & screenshot ({current_idx}/{total_target})..."
+                f"Mengambil data produk & screenshot ({current_idx}/{total_target})..."
             )
-            # Phase 1 determinate progress: 0 .. total_target
             self.progress_changed.emit(
                 current_idx,
                 total_target,
@@ -113,9 +113,8 @@ class CollectorWorker(QObject):
             link_idx: int, link_total: int, _item: CollectedProductItem
         ) -> None:
             self.status_changed.emit(
-                f"Memproses affiliate short link ({link_idx}/{link_total})..."
+                f"Membuat affiliate short link ({link_idx}/{link_total})..."
             )
-            # Phase 2 determinate progress: 0 .. link_total
             self.progress_changed.emit(
                 link_idx,
                 link_total,
@@ -154,10 +153,11 @@ class CollectorWorker(QObject):
 
 
 class CollectorPage(QWidget):
-    """Interactive Product Collector page with QThread execution, Review Gate, honest progress, and live log."""
+    """Minimalist 'Collect Produk' page matching the Modern Minimalist Dashboard design."""
 
-    runtime_activity_changed = Signal(str, str)  # (label, badge_variant)
+    runtime_activity_changed = Signal(str, str)
     collection_data_updated = Signal()
+    navigate_requested = Signal(str)
 
     def __init__(
         self,
@@ -201,186 +201,244 @@ class CollectorPage(QWidget):
         return self._worker_thread is not None or self._collector_service.is_running
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 22)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        outer.addWidget(scroll)
+
+        page_body = QWidget()
+        scroll.setWidget(page_body)
+
+        body_row = QHBoxLayout(page_body)
+        body_row.setContentsMargins(28, 22, 28, 26)
+
+        center_wrap = QWidget()
+        center_wrap.setMaximumWidth(780)
+        root = QVBoxLayout(center_wrap)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(16)
 
-        # 1. Top Split Row: Collection Form (Left) + Collection Status & Summary (Right)
-        top_grid = QGridLayout()
-        top_grid.setSpacing(16)
-        top_grid.setColumnStretch(0, 5)
-        top_grid.setColumnStretch(1, 7)
+        body_row.addWidget(center_wrap, stretch=1)
+        body_row.addStretch(1)
 
-        # --- A. Collection Form Card ---
+        # 1. Input Form Card (Keyword + Target -/+ + Mulai Collect)
         form_card = QFrame()
         form_card.setProperty("card", True)
         form_layout = QVBoxLayout(form_card)
-        form_layout.setContentsMargins(20, 18, 20, 18)
-        form_layout.setSpacing(12)
-
-        form_title = QLabel("Collection Configuration")
-        form_title.setProperty("role", "sectionTitle")
-        form_sub = QLabel(
-            "Masukkan kata kunci produk dan target jumlah produk yang ingin dikumpulkan."
-        )
-        form_sub.setProperty("role", "mutedText")
-        form_sub.setWordWrap(True)
+        form_layout.setContentsMargins(24, 22, 24, 22)
+        form_layout.setSpacing(14)
 
         kw_label = QLabel("Keyword Produk")
         kw_label.setProperty("role", "cardLabel")
         self.keyword_input = QLineEdit()
-        self.keyword_input.setPlaceholderText("Contoh: sepatu pria, tas wanita, jaket boxy...")
+        self.keyword_input.setPlaceholderText("🔍  Contoh: jam tangan pria, sepatu lari, tas kerja...")
+        self.keyword_input.setMinimumHeight(42)
         self.keyword_input.returnPressed.connect(self.start_collection)
 
         target_label = QLabel("Target Jumlah Produk")
         target_label.setProperty("role", "cardLabel")
+
+        spin_row = QHBoxLayout()
+        spin_row.setSpacing(8)
         self.target_spin = QSpinBox()
+        self.target_spin.setProperty("noSpinButtons", True)
+        self.target_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.target_spin.setMinimum(1)
         self.target_spin.setMaximum(500)
         self.target_spin.setValue(5)
+        self.target_spin.setMinimumHeight(42)
+
+        self.minus_target_btn = QPushButton("−")
+        self.minus_target_btn.setProperty("variant", "secondary")
+        self.minus_target_btn.setFixedSize(42, 42)
+        self.minus_target_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.minus_target_btn.clicked.connect(self.target_spin.stepDown)
+
+        self.plus_target_btn = QPushButton("+")
+        self.plus_target_btn.setProperty("variant", "secondary")
+        self.plus_target_btn.setFixedSize(42, 42)
+        self.plus_target_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plus_target_btn.clicked.connect(self.target_spin.stepUp)
+
+        spin_row.addWidget(self.target_spin, stretch=1)
+        spin_row.addWidget(self.minus_target_btn)
+        spin_row.addWidget(self.plus_target_btn)
+
+        # Inline Session Notice & Validation Error
+        session_row = QHBoxLayout()
+        session_row.setContentsMargins(0, 0, 0, 0)
+        session_row.setSpacing(10)
+        self.session_hint_label = QLabel(
+            "Akun Shopee Affiliate belum terhubung. Silakan login terlebih dahulu sebelum mengumpulkan produk."
+        )
+        self.session_hint_label.setWordWrap(True)
+        self.session_hint_label.setVisible(False)
+
+        self.goto_session_btn = QPushButton("Login Shopee →")
+        self.goto_session_btn.setProperty("variant", "secondary")
+        self.goto_session_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.goto_session_btn.setVisible(False)
+        self.goto_session_btn.clicked.connect(
+            lambda: self.navigate_requested.emit("session")
+        )
+        session_row.addWidget(self.session_hint_label, stretch=1)
+        session_row.addWidget(self.goto_session_btn)
 
         self.validation_error_label = QLabel("")
         self.validation_error_label.setWordWrap(True)
         self.validation_error_label.setVisible(False)
 
-        self.session_hint_label = QLabel(
-            "Sesi Shopee belum tersedia. Impor sesi pada halaman Shopee Session sebelum mengumpulkan produk."
-        )
-        self.session_hint_label.setWordWrap(True)
-        self.session_hint_label.setVisible(False)
-
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
 
-        self.start_btn = QPushButton("Start Collect")
+        self.start_btn = QPushButton("▶   Mulai Collect")
         self.start_btn.setProperty("variant", "primary")
+        self.start_btn.setMinimumHeight(44)
         self.start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.start_btn.clicked.connect(self.start_collection)
 
-        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn = QPushButton("Batalkan")
         self.cancel_btn.setProperty("variant", "secondary")
+        self.cancel_btn.setMinimumHeight(44)
         self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self.cancel_collection)
 
-        btn_row.addWidget(self.start_btn, stretch=2)
+        btn_row.addWidget(self.start_btn, stretch=4)
         btn_row.addWidget(self.cancel_btn, stretch=1)
 
-        form_layout.addWidget(form_title)
-        form_layout.addWidget(form_sub)
-        form_layout.addSpacing(4)
         form_layout.addWidget(kw_label)
         form_layout.addWidget(self.keyword_input)
         form_layout.addWidget(target_label)
-        form_layout.addWidget(self.target_spin)
+        form_layout.addLayout(spin_row)
+        form_layout.addLayout(session_row)
         form_layout.addWidget(self.validation_error_label)
-        form_layout.addWidget(self.session_hint_label)
-        form_layout.addStretch(1)
+        form_layout.addSpacing(4)
         form_layout.addLayout(btn_row)
+        root.addWidget(form_card)
 
-        # --- B. Collection Status & Summary Card ---
+        # 2. Progress, Status & Result Summary Card
         status_card = QFrame()
         status_card.setProperty("card", True)
         status_layout = QVBoxLayout(status_card)
-        status_layout.setContentsMargins(20, 18, 20, 18)
+        status_layout.setContentsMargins(24, 20, 24, 20)
         status_layout.setSpacing(12)
 
-        status_header = QHBoxLayout()
-        status_title = QLabel("Collection Status & Progress")
-        status_title.setProperty("role", "sectionTitle")
+        top_status_row = QHBoxLayout()
+        top_status_row.setSpacing(10)
+        self.progress_heading_label = QLabel("Status Pengumpulan")
+        self.progress_heading_label.setProperty("role", "sectionTitle")
+
+        self.counter_label = QLabel("0 / 0")
+        self.counter_label.setStyleSheet("font-size: 14px; font-weight: 700;")
+
         self.state_badge = QLabel("Idle")
         self.state_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        status_header.addWidget(status_title)
-        status_header.addStretch(1)
-        status_header.addWidget(self.state_badge)
-
-        self.current_status_label = QLabel(
-            "Siap menjalankan pengumpulan produk. Pastikan sesi Shopee sudah aktif."
-        )
-        self.current_status_label.setProperty("role", "mutedText")
-        self.current_status_label.setWordWrap(True)
+        top_status_row.addWidget(self.progress_heading_label)
+        top_status_row.addStretch(1)
+        top_status_row.addWidget(self.counter_label)
+        top_status_row.addWidget(self.state_badge)
+        status_layout.addLayout(top_status_row)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        self.progress_bar.setFormat("Idle")
+        self.progress_bar.setFormat("0%")
+        status_layout.addWidget(self.progress_bar)
 
-        metrics_row = QHBoxLayout()
-        self.counter_label = QLabel("Collected: 0 / 0")
-        self.counter_label.setProperty("role", "cardLabel")
-        self.elapsed_label = QLabel("Elapsed: 00:00")
-        self.elapsed_label.setProperty("role", "cardLabel")
-        metrics_row.addWidget(self.counter_label)
-        metrics_row.addStretch(1)
-        metrics_row.addWidget(self.elapsed_label)
+        step_row = QHBoxLayout()
+        step_row.setSpacing(8)
+        self.current_status_label = QLabel(
+            "Proses: Siap mengumpulkan produk dari Shopee Affiliate."
+        )
+        self.current_status_label.setProperty("role", "mutedText")
+        self.current_status_label.setWordWrap(True)
 
-        # Summary / Error / Empty state container
+        self.elapsed_label = QLabel("00:00")
+        self.elapsed_label.setProperty("role", "mutedText")
+
+        step_row.addWidget(self.current_status_label, stretch=1)
+        step_row.addWidget(self.elapsed_label)
+        status_layout.addLayout(step_row)
+
+        # Concise Collection Result Summary Box
         self.summary_frame = QFrame()
         self.summary_frame.setProperty("cardAlt", True)
         summary_inner = QVBoxLayout(self.summary_frame)
-        summary_inner.setContentsMargins(14, 12, 14, 12)
-        summary_inner.setSpacing(4)
+        summary_inner.setContentsMargins(16, 14, 16, 14)
+        summary_inner.setSpacing(6)
 
-        self.summary_title_label = QLabel("Collection Result Summary")
+        sum_head = QHBoxLayout()
+        self.summary_title_label = QLabel("Ringkasan Hasil")
         self.summary_title_label.setProperty("role", "cardLabel")
 
+        self.view_products_btn = QPushButton("Lihat Data Produk →")
+        self.view_products_btn.setProperty("variant", "ghost")
+        self.view_products_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.view_products_btn.setVisible(False)
+        self.view_products_btn.clicked.connect(
+            lambda: self.navigate_requested.emit("products")
+        )
+        sum_head.addWidget(self.summary_title_label)
+        sum_head.addStretch(1)
+        sum_head.addWidget(self.view_products_btn)
+
         self.summary_body_label = QLabel(
-            "Belum ada hasil eksekusi pada sesi ini. Masukkan kata kunci produk lalu tekan 'Start Collect'."
+            "Belum ada pengumpulan pada sesi ini. Masukkan keyword lalu klik 'Mulai Collect'."
         )
         self.summary_body_label.setProperty("role", "mutedText")
         self.summary_body_label.setWordWrap(True)
 
-        summary_inner.addWidget(self.summary_title_label)
+        summary_inner.addLayout(sum_head)
         summary_inner.addWidget(self.summary_body_label)
+        status_layout.addWidget(self.summary_frame)
 
-        status_layout.addLayout(status_header)
-        status_layout.addWidget(self.current_status_label)
-        status_layout.addWidget(self.progress_bar)
-        status_layout.addLayout(metrics_row)
-        status_layout.addWidget(self.summary_frame, stretch=1)
+        # Optional Collapsed Log Drawer (hidden by default so UI stays minimalist)
+        log_toggle_row = QHBoxLayout()
+        self.toggle_log_btn = QPushButton("Tampilkan Detail Log ▾")
+        self.toggle_log_btn.setProperty("variant", "ghost")
+        self.toggle_log_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_log_btn.clicked.connect(self._toggle_log_drawer)
 
-        top_grid.addWidget(form_card, 0, 0)
-        top_grid.addWidget(status_card, 0, 1)
-        root.addLayout(top_grid)
-
-        # 2. Bottom Card: Live Activity Log
-        log_card = QFrame()
-        log_card.setProperty("card", True)
-        log_layout = QVBoxLayout(log_card)
-        log_layout.setContentsMargins(20, 16, 20, 18)
-        log_layout.setSpacing(10)
-
-        log_header = QHBoxLayout()
-        log_title = QLabel("Live Activity Log")
-        log_title.setProperty("role", "sectionTitle")
-
-        self.clear_log_btn = QPushButton("Clear Display Log")
+        self.clear_log_btn = QPushButton("Bersihkan Log")
         self.clear_log_btn.setProperty("variant", "secondary")
         self.clear_log_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_log_btn.setVisible(False)
         self.clear_log_btn.clicked.connect(self.clear_display_log)
 
-        log_header.addWidget(log_title)
-        log_header.addStretch(1)
-        log_header.addWidget(self.clear_log_btn)
+        log_toggle_row.addWidget(self.toggle_log_btn)
+        log_toggle_row.addStretch(1)
+        log_toggle_row.addWidget(self.clear_log_btn)
+        status_layout.addLayout(log_toggle_row)
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(1500)
-        self.log_view.setPlaceholderText(
-            "Belum ada aktivitas log yang ditampilkan. Log proses collector akan muncul secara real-time di sini."
-        )
+        self.log_view.setPlaceholderText("Log aktivitas proses collector...")
         mono_font = QFont("Consolas", 10)
         mono_font.setStyleHint(QFont.StyleHint.Monospace)
         self.log_view.setFont(mono_font)
-        self.log_view.setMinimumHeight(210)
+        self.log_view.setMinimumHeight(140)
+        self.log_view.setVisible(False)
+        status_layout.addWidget(self.log_view)
 
-        log_layout.addLayout(log_header)
-        log_layout.addWidget(self.log_view, stretch=1)
-        root.addWidget(log_card, stretch=1)
+        root.addWidget(status_card)
+        root.addStretch(1)
 
         self._apply_badge("Idle", "neutral")
         self._style_validation_label()
+
+    @Slot()
+    def _toggle_log_drawer(self) -> None:
+        show_now = not self.log_view.isVisible()
+        self.log_view.setVisible(show_now)
+        self.clear_log_btn.setVisible(show_now)
+        self.toggle_log_btn.setText(
+            "Sembunyikan Detail Log ▴" if show_now else "Tampilkan Detail Log ▾"
+        )
 
     def _sync_spinbox_limits(self) -> None:
         cfg = self._config_service.get_config()
@@ -400,13 +458,13 @@ class CollectorPage(QWidget):
         )
 
     def set_session_busy_guard(self, guard: Callable[[], bool] | None) -> None:
-        """Register a callable returning True while a Session operation (validate/remove) is running."""
         self._session_busy_fn = guard
 
     def refresh_session_state(self) -> bool:
-        """Show a hint when no usable Shopee session exists; returns True when usable."""
+        """Show a friendly login prompt when no usable Shopee session exists."""
         usable = self._collector_service.has_usable_session()
         self.session_hint_label.setVisible(not usable)
+        self.goto_session_btn.setVisible(not usable)
         return usable
 
     def _apply_badge(self, text: str, variant: str) -> None:
@@ -429,7 +487,6 @@ class CollectorPage(QWidget):
         raw_keyword: str | None = None,
         raw_target: int | str | None = None,
     ) -> tuple[str, int]:
-        """Validate keyword and target count using the existing core validators."""
         kw_candidate = (
             self.keyword_input.text() if raw_keyword is None else str(raw_keyword)
         )
@@ -446,7 +503,7 @@ class CollectorPage(QWidget):
         """Validate inputs and launch `CollectorWorker` inside a managed `QThread`."""
         if self.is_collecting:
             self._show_validation_error(
-                "Proses Collector sedang berjalan. Tunggu hingga selesai atau tekan Cancel."
+                "Proses pengumpulan sedang berjalan. Tunggu hingga selesai atau klik Batalkan."
             )
             return False
 
@@ -458,43 +515,45 @@ class CollectorPage(QWidget):
 
         if self._session_busy_fn is not None and self._session_busy_fn():
             self._show_validation_error(
-                "Operasi Shopee Session (validasi/penghapusan) sedang berjalan. Tunggu hingga selesai."
+                "Koneksi Shopee sedang diperiksa/diperbarui. Mohon tunggu sebentar."
             )
             return False
 
         if not self.refresh_session_state():
             self._show_validation_error(
-                "Sesi Shopee belum tersedia. Impor sesi pada halaman Shopee Session terlebih dahulu."
+                "Sesi Shopee belum tersedia. Silakan login terlebih dahulu melalui tombol 'Login Shopee'."
             )
             return False
 
         self.validation_error_label.setVisible(False)
+        self.view_products_btn.setVisible(False)
         self._active_target = target_count
         self._close_active_dialogs_silently()
 
-        # Update UI to Starting state immediately without blocking
         self.start_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.keyword_input.setEnabled(False)
         self.target_spin.setEnabled(False)
+        self.minus_target_btn.setEnabled(False)
+        self.plus_target_btn.setEnabled(False)
 
         self._apply_badge("Starting", "warn")
+        self.progress_heading_label.setText("Mengumpulkan produk...")
         self.current_status_label.setText(
-            f"Mempersiapkan sesi browser untuk keyword '{keyword}'..."
+            f"● Proses: Membuka Shopee Affiliate untuk '{keyword}'..."
         )
-        self.progress_bar.setRange(0, 0)  # Indeterminate while initializing browser
-        self.counter_label.setText(f"Collected: 0 / {target_count}")
-        self.elapsed_label.setText("Elapsed: 00:00")
-        self.summary_title_label.setText("Collection In Progress")
+        self.progress_bar.setRange(0, 0)
+        self.counter_label.setText(f"0 / {target_count}")
+        self.elapsed_label.setText("00:00")
+        self.summary_title_label.setText("Sedang Berjalan")
         self.summary_body_label.setText(
-            f"Sedang menjalankan pengumpulan untuk '{keyword}' (target: {target_count} produk)..."
+            f"Mengumpulkan hingga {target_count} produk untuk kata kunci '{keyword}'..."
         )
 
         self._start_monotonic = time.monotonic()
         self._elapsed_timer.start()
-        self.runtime_activity_changed.emit(f"Collecting '{keyword}'", "warn")
+        self.runtime_activity_changed.emit(f"Mengumpulkan '{keyword}'", "warn")
 
-        # Create worker + dedicated QThread with Review Gate enabled (auto_approve_review=False)
         thread = QThread(self)
         worker = CollectorWorker(
             collector_service=self._collector_service,
@@ -538,16 +597,15 @@ class CollectorPage(QWidget):
 
     @Slot()
     def cancel_collection(self) -> None:
-        """Request cooperative cancellation and safely close any open Review/Manual dialog."""
         if not self.is_collecting:
             return
 
         self.cancel_btn.setEnabled(False)
         self._apply_badge("Cancelling", "warn")
         self.current_status_label.setText(
-            "Meminta penghentian proses secara aman dan menutup sesi browser..."
+            "● Proses: Menghentikan pengumpulan secara aman..."
         )
-        self.runtime_activity_changed.emit("Cancelling...", "warn")
+        self.runtime_activity_changed.emit("Membatalkan...", "warn")
 
         self._close_active_dialogs_silently()
         if self._worker is not None:
@@ -555,7 +613,6 @@ class CollectorPage(QWidget):
         self._collector_service.request_cancel()
 
     def shutdown_worker_safely(self, wait_ms: int = 3000) -> None:
-        """Cooperatively stop an active worker and close modal gates when closing MainWindow."""
         self._close_active_dialogs_silently()
         thread = self._worker_thread
         if thread is not None and thread.isRunning():
@@ -575,13 +632,13 @@ class CollectorPage(QWidget):
             return
         elapsed_sec = max(0, int(time.monotonic() - self._start_monotonic))
         mins, secs = divmod(elapsed_sec, 60)
-        self.elapsed_label.setText(f"Elapsed: {mins:02d}:{secs:02d}")
+        self.elapsed_label.setText(f"{mins:02d}:{secs:02d}")
 
     @Slot(str)
     def _on_worker_status(self, message: str) -> None:
         if self._badge_state[0] not in ("Cancelling", "Waiting Review", "Manual Input"):
             self._apply_badge("Running", "ok")
-        self.current_status_label.setText(message)
+        self.current_status_label.setText(f"● Proses: {message}")
 
     @Slot(int, int, int, int)
     def _on_worker_progress(
@@ -591,19 +648,17 @@ class CollectorPage(QWidget):
         collected_count: int,
         target_count: int,
     ) -> None:
-        self.counter_label.setText(f"Collected: {collected_count} / {target_count}")
+        self.counter_label.setText(f"{collected_count} / {target_count}")
         if step_total <= 0:
-            # Honest indeterminate mode when exact step count is unknown
             self.progress_bar.setRange(0, 0)
         else:
             self.progress_bar.setRange(0, step_total)
             self.progress_bar.setValue(min(step_done, step_total))
             pct = int(round((min(step_done, step_total) / step_total) * 100))
-            self.progress_bar.setFormat(f"{pct}% ({step_done}/{step_total})")
+            self.progress_bar.setFormat(f"{pct}%")
 
     @Slot(object)
     def _on_worker_review_requested(self, items_obj: object) -> None:
-        """Open ProductReviewDialog non-blockingly via Qt signals while worker waits on gate."""
         if not self.is_collecting or self._badge_state[0] == "Cancelling":
             self._collector_service.submit_review_decision(False)
             return
@@ -613,11 +668,11 @@ class CollectorPage(QWidget):
         self._apply_badge("Waiting Review", "warn")
         self.progress_bar.setRange(0, max(1, count))
         self.progress_bar.setValue(count)
-        self.progress_bar.setFormat(f"Waiting Review ({count} produk)")
+        self.progress_bar.setFormat("Menunggu Konfirmasi")
         self.current_status_label.setText(
-            f"Menunggu konfirmasi Product Review ({count} produk terkumpul)..."
+            f"● Proses: Menunggu konfirmasi review produk ({count} produk)..."
         )
-        self.runtime_activity_changed.emit("Waiting Review", "warn")
+        self.runtime_activity_changed.emit("Menunggu Review", "warn")
 
         parent_win = self.window() if isinstance(self.window(), QWidget) else self
         dialog = ProductReviewDialog(
@@ -646,11 +701,11 @@ class CollectorPage(QWidget):
         self._apply_badge("Running", "ok")
         self.progress_bar.setRange(0, len(selected_keys))
         self.progress_bar.setValue(0)
-        self.progress_bar.setFormat(f"0% (0/{len(selected_keys)})")
+        self.progress_bar.setFormat("0%")
         self.current_status_label.setText(
-            f"Review disetujui ({len(selected_keys)} produk dipilih). Mengambil affiliate short link..."
+            f"● Proses: Mengambil affiliate link untuk {len(selected_keys)} produk..."
         )
-        self.runtime_activity_changed.emit(f"Generating Links ({len(selected_keys)})", "ok")
+        self.runtime_activity_changed.emit("Membuat Link", "ok")
         self._collector_service.submit_review_decision(True, selected_keys)
 
     @Slot()
@@ -662,14 +717,13 @@ class CollectorPage(QWidget):
 
         self._apply_badge("Cancelling", "warn")
         self.current_status_label.setText(
-            "Product Review dibatalkan. Menutup sesi browser tanpa membuat affiliate link..."
+            "● Proses: Review dibatalkan, menutup browser dengan aman..."
         )
-        self.runtime_activity_changed.emit("Review Cancelled", "warn")
+        self.runtime_activity_changed.emit("Dibatalkan", "warn")
         self._collector_service.submit_review_decision(False)
 
     @Slot(object)
     def _on_worker_manual_link_requested(self, payload_obj: object) -> None:
-        """Open ManualAffiliateLinkDialog non-blockingly when auto link capture fails."""
         if not self.is_collecting or self._badge_state[0] == "Cancelling":
             self._collector_service.submit_manual_link_decision(None)
             return
@@ -677,10 +731,9 @@ class CollectorPage(QWidget):
         payload: ManualLinkPromptPayload = payload_obj  # type: ignore[assignment]
         self._apply_badge("Manual Input", "warn")
         self.current_status_label.setText(
-            f"Menunggu input manual affiliate link ({payload.index}/{payload.total}): "
-            f"{sanitize_gui_log_text(payload.product_title)[:45]}..."
+            f"● Proses: Menunggu input manual link ({payload.index}/{payload.total})..."
         )
-        self.runtime_activity_changed.emit("Manual Link Input", "warn")
+        self.runtime_activity_changed.emit("Input Link Manual", "warn")
 
         parent_win = self.window() if isinstance(self.window(), QWidget) else self
         dialog = ManualAffiliateLinkDialog(
@@ -704,7 +757,7 @@ class CollectorPage(QWidget):
 
         if self._badge_state[0] != "Cancelling":
             self._apply_badge("Running", "ok")
-            self.runtime_activity_changed.emit("Generating Links", "ok")
+            self.runtime_activity_changed.emit("Membuat Link", "ok")
         self._collector_service.submit_manual_link_decision(valid_link)
 
     @Slot()
@@ -716,7 +769,7 @@ class CollectorPage(QWidget):
 
         if self._badge_state[0] != "Cancelling":
             self._apply_badge("Running", "ok")
-            self.runtime_activity_changed.emit("Generating Links", "ok")
+            self.runtime_activity_changed.emit("Membuat Link", "ok")
         self._collector_service.submit_manual_link_decision(None)
 
     @Slot(object)
@@ -726,18 +779,20 @@ class CollectorPage(QWidget):
         result: CollectorRunResult = result_obj  # type: ignore[assignment]
 
         self._apply_badge("Completed", "ok")
+        self.progress_heading_label.setText("Pengumpulan Selesai")
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100)
-        self.progress_bar.setFormat("100% — Completed")
-        self.counter_label.setText(f"Collected: {result.collected} / {result.target}")
+        self.progress_bar.setFormat("100%")
+        self.counter_label.setText(f"{result.collected} / {result.target}")
         self.current_status_label.setText(
-            f"Pengumpulan selesai untuk keyword '{result.keyword}'."
+            f"✔ Selesai mengumpulkan produk untuk '{result.keyword}'."
         )
 
-        self.summary_title_label.setText("Collection Result Summary")
+        self.summary_title_label.setText("Ringkasan Hasil Collection")
         self.summary_body_label.setText(self._format_result_summary(result))
+        self.view_products_btn.setVisible(result.collected > 0)
 
-        self.runtime_activity_changed.emit("Idle", "neutral")
+        self.runtime_activity_changed.emit("Ready", "ok")
         self.collection_data_updated.emit()
 
     @Slot(object)
@@ -747,18 +802,19 @@ class CollectorPage(QWidget):
         result: CollectorRunResult = result_obj  # type: ignore[assignment]
 
         self._apply_badge("Cancelled", "warn")
+        self.progress_heading_label.setText("Pengumpulan Dibatalkan")
         self.progress_bar.setRange(0, max(1, result.target))
         self.progress_bar.setValue(min(result.collected, max(1, result.target)))
-        self.progress_bar.setFormat("Cancelled")
-        self.counter_label.setText(f"Collected: {result.collected} / {result.target}")
+        self.progress_bar.setFormat("Dibatalkan")
+        self.counter_label.setText(f"{result.collected} / {result.target}")
         self.current_status_label.setText(
-            f"Pengumpulan untuk '{result.keyword}' telah dibatalkan secara aman."
+            f"Pengumpulan untuk '{result.keyword}' telah dibatalkan."
         )
 
-        self.summary_title_label.setText("Collection Cancelled")
+        self.summary_title_label.setText("Ringkasan Pembatalan")
         self.summary_body_label.setText(self._format_result_summary(result))
 
-        self.runtime_activity_changed.emit("Cancelled", "warn")
+        self.runtime_activity_changed.emit("Ready", "ok")
         self.collection_data_updated.emit()
 
     @Slot(str)
@@ -768,15 +824,17 @@ class CollectorPage(QWidget):
         safe_err = sanitize_gui_log_text(error_message)
 
         self._apply_badge("Failed", "err")
+        self.progress_heading_label.setText("Pengumpulan Terhenti")
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        self.progress_bar.setFormat("Failed")
+        self.progress_bar.setFormat("Terhenti")
         self.current_status_label.setText("Proses berhenti karena kendala operasional.")
 
-        self.summary_title_label.setText("Error Details")
+        self.summary_title_label.setText("Keterangan Kendala")
         self.summary_body_label.setText(safe_err)
 
-        self.runtime_activity_changed.emit("Error", "err")
+        self.runtime_activity_changed.emit("Kendala", "err")
+        self.collection_data_updated.emit()
 
     @Slot()
     def _on_thread_cleaned_up(self) -> None:
@@ -795,35 +853,34 @@ class CollectorPage(QWidget):
         self.cancel_btn.setEnabled(False)
         self.keyword_input.setEnabled(True)
         self.target_spin.setEnabled(True)
+        self.minus_target_btn.setEnabled(True)
+        self.plus_target_btn.setEnabled(True)
 
     @staticmethod
     def _format_result_summary(res: CollectorRunResult) -> str:
         lines = [
-            f"Keyword: {res.keyword}  |  Target: {res.target}  |  Status: {res.review_status}",
-            f"Inspected: {res.inspected}  •  Collected: {res.collected}  •  "
-            f"Screenshots: {res.screenshots_saved}  •  Duplicates Skipped: {res.duplicates_skipped}",
+            f"Kata Kunci: {res.keyword}   •   Produk Terkumpul: {res.collected} / {res.target}   •   Status: {res.review_status}",
+            f"Screenshot Tersimpan: {res.screenshots_saved}   •   Link Affiliate Berhasil: {res.links_verified}",
         ]
-        if res.selected_for_links > 0 or res.deselected_count > 0:
+        if res.deselected_count > 0:
             lines.append(
-                f"Review Selection — Approved: {res.selected_for_links}  •  "
-                f"Deselected: {res.deselected_count}"
+                f"Pilihan Review: {res.selected_for_links} disetujui   •   {res.deselected_count} dilewati"
             )
-        lines.append(
-            f"Affiliate Links Verified: {res.links_verified}  •  Links Unavailable: {res.links_unavailable}"
-        )
+        if res.links_unavailable > 0 or res.duplicates_skipped > 0:
+            lines.append(
+                f"Tanpa Link: {res.links_unavailable}   •   Duplikat Dilewati: {res.duplicates_skipped}"
+            )
         if res.google_sync is not None:
             gs = res.google_sync
             lines.append(
-                f"Google Sync — Drive Uploaded: {gs.drive_uploaded} (Failed: {gs.drive_failed})  |  "
-                f"Sheets Written: {gs.sheets_written} (Duplicates: {gs.sheets_duplicates_skipped}, Failed: {gs.sheets_failed})"
+                f"Google Sync: {gs.drive_uploaded} screenshot ke Drive, {gs.sheets_written} baris ke Sheets"
             )
         elif res.google_sync_note:
-            lines.append(f"Google Sync — {res.google_sync_note}")
+            lines.append(f"Google Sync: {res.google_sync_note}")
         return "\n".join(lines)
 
     @Slot(str, str, str)
     def append_log_entry(self, timestamp: str, level: str, message: str) -> None:
-        """Append a sanitized log line and auto-scroll to the latest entry."""
         safe_line = f"{timestamp}  [{level:<7}]  {sanitize_gui_log_text(message)}"
         self.log_view.appendPlainText(safe_line)
         scrollbar = self.log_view.verticalScrollBar()
@@ -831,5 +888,4 @@ class CollectorPage(QWidget):
 
     @Slot()
     def clear_display_log(self) -> None:
-        """Clear the visual log buffer without deleting `logs/collector.log` on disk."""
         self.log_view.clear()

@@ -13,6 +13,7 @@ from typing import Iterator
 from urllib.parse import urlparse, urlunparse
 
 from utils.exceptions import DatabaseOperationError, DuplicateProductError
+from utils.paths import is_test_mode, validate_runtime_path_safety
 
 # Matches Shopee product URL patterns such as:
 # - https://shopee.co.id/Product-Name-i.123456.7890123
@@ -156,8 +157,25 @@ def compute_dedup_keys(
 class ProductDatabase:
     """SQLite database manager for `products` table, safe migrations, and deduplication."""
 
-    def __init__(self, db_path: Path) -> None:
-        self.db_path = Path(db_path)
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        test_mode: bool | None = None,
+        allowed_root_dir: Path | None = None,
+    ) -> None:
+        active_test_mode = is_test_mode(test_mode)
+        self.test_mode = active_test_mode
+        self.db_path = (
+            validate_runtime_path_safety(
+                db_path,
+                test_mode=active_test_mode,
+                allowed_root_dir=allowed_root_dir,
+                context="db_path",
+            )
+            if active_test_mode
+            else Path(db_path)
+        )
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.initialize()
 

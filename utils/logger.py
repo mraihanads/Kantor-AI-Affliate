@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Callable
 
+from utils.paths import is_test_mode, validate_runtime_path_safety
+
 _LOG_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"ya29\.[A-Za-z0-9\-_]+"), "[REDACTED]"),
     (re.compile(r"1//[A-Za-z0-9\-_]+"), "[REDACTED]"),
@@ -84,6 +86,9 @@ def setup_logger(
     logger_name: str = "shopee_collector",
     console_output: bool = True,
     extra_handlers: list[logging.Handler] | None = None,
+    *,
+    test_mode: bool | None = None,
+    allowed_root_dir: Path | None = None,
 ) -> logging.Logger:
     """Configure and return the application logger safely across CLI and --windowed EXE modes.
 
@@ -91,7 +96,18 @@ def setup_logger(
         [INFO] Collector started
         [ERROR] Product processing failed
     """
-    log_file.parent.mkdir(parents=True, exist_ok=True)
+    active_test_mode = is_test_mode(test_mode)
+    target_log_file = (
+        validate_runtime_path_safety(
+            log_file,
+            test_mode=active_test_mode,
+            allowed_root_dir=allowed_root_dir,
+            context="log_file",
+        )
+        if active_test_mode
+        else Path(log_file)
+    )
+    target_log_file.parent.mkdir(parents=True, exist_ok=True)
 
     logger = logging.getLogger(logger_name)
     numeric_level = getattr(logging, level.upper(), logging.INFO)
@@ -114,7 +130,7 @@ def setup_logger(
     )
     console_formatter = logging.Formatter(fmt="[%(levelname)s] %(message)s")
 
-    file_handler = logging.FileHandler(log_file, mode="a", encoding="utf-8")
+    file_handler = logging.FileHandler(target_log_file, mode="a", encoding="utf-8")
     file_handler.setLevel(numeric_level)
     file_handler.addFilter(redactor)
     file_handler.setFormatter(file_formatter)

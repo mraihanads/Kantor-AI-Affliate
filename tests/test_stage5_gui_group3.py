@@ -352,7 +352,8 @@ def test_review_gate_partial_approval_processes_only_selected_products(
     # Unselected product must NOT appear in pending Google sync queue
     unsynced_titles = [r.product_title for r in window.collector_service._db.list_unsynced_products()]
     assert "Aksesoris Beta Dilewati" not in unsynced_titles
-    assert "Approved: 2  •  Deselected: 1" in page.summary_body_label.text()
+    assert "2 disetujui" in page.summary_body_label.text()
+    assert "1 dilewati" in page.summary_body_label.text()
 
     window.close()
 

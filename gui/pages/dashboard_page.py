@@ -392,6 +392,18 @@ class DashboardPage(QWidget):
         cta_row.addStretch(1)
         hero_layout.addLayout(cta_row)
 
+        kantor_row = QHBoxLayout()
+        kantor_row.addStretch(1)
+        self.open_kantor_ai_btn = QPushButton("🤖  Buka Kantor AI (Raka, Sasa & 3D) ↗")
+        self.open_kantor_ai_btn.setProperty("variant", "secondary")
+        self.open_kantor_ai_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_kantor_ai_btn.clicked.connect(
+            lambda: self.navigate_requested.emit("kantor_ai")
+        )
+        kantor_row.addWidget(self.open_kantor_ai_btn)
+        kantor_row.addStretch(1)
+        hero_layout.addLayout(kantor_row)
+
         bottom_grid.addWidget(recent_card, 0, 0)
         bottom_grid.addWidget(hero_card, 0, 1)
         root.addLayout(bottom_grid)

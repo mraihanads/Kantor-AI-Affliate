@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kantor AI Affiliate</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: sim-game look, but honest: it only shows what really happened
+   IDEA: an isometric office cut-away whose staff clock in only when their setup is truly done
+   PICTURE: 3D office on grass; empty chairs and dim lights until setup, real clock, real log
+   COLOUR and TYPE: grass green, warm wood floor, Shopee orange + one colour per agent; Space Grotesk + Inter
+   LAYOUT: modest title, full-width office stage with HUD, then detail card with checklist and record buttons */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1020);--ink:light-dark(#151515,#f1f1f1);--muted:light-dark(#5d5d5d,#a9a9b6);--line:light-dark(#e7e7e7,#2a2b40);--card:light-dark(#f5f5f4,#191a2c);--or:#ee4d2d;--hud:#1d1b33}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(18px,3vw,36px) max(4vw,14px);max-width:1320px;margin:0 auto}
+h1{font:700 clamp(30px,4.2vw,44px)/1.05 "Space Grotesk",Inter,sans-serif;margin:0 0 6px;text-wrap:balance}
+.lead{margin:0;color:var(--muted);max-width:64ch}
+html,body{height:100%;overflow:hidden}
+.fig{position:fixed;inset:0;overflow:hidden;background:#6fae4f}
+.drawer{z-index:3;position:absolute;top:12px;right:12px;bottom:12px;width:min(420px,calc(100% - 24px));pointer-events:auto;background:var(--card);color:var(--ink);border-radius:18px;box-shadow:0 18px 50px rgb(0 0 0/.3);overflow:auto;overscroll-behavior:contain;padding:14px}
+.drawer[hidden]{display:none}
+.dhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.dhead b{font:700 18px/1 "Space Grotesk",sans-serif}
+.dhead button{min-width:44px}
+.drawer aside{border:0;padding:6px 4px 4px;background:none;margin-top:12px;border-top:1px solid var(--line);border-radius:0}
+.fig.open .hud{right:calc(min(420px,100% - 24px) + 24px)}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.ov{position:absolute;inset:0;pointer-events:none}
+.brand{z-index:2;position:absolute;top:14px;left:14px;background:var(--hud);color:#fff;border-radius:16px;padding:8px 14px 8px 12px;display:flex;gap:10px;align-items:center}
+.brand i{width:10px;height:10px;border-radius:50%;background:#9a98b0;flex:none}.brand i.on{background:#3ddc84;box-shadow:0 0 0 4px rgb(61 220 132/.25)}
+.brand b{font:700 15px/1.1 "Space Grotesk",sans-serif;display:block}.brand small{font-size:12px;color:#b9b6d6}
+.clock{position:absolute;top:10px;right:16px;text-align:right;color:#10220c}
+.clock b{font:700 clamp(30px,5vw,44px)/1 "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums;display:block}
+.clock small{font-size:13px;font-weight:600}
+.banner{position:absolute;top:18px;left:50%;transform:translateX(-50%);background:var(--or);color:#fff;font-weight:700;font-size:14px;padding:8px 16px;border-radius:999px;white-space:nowrap;box-shadow:0 6px 18px rgb(0 0 0/.25);max-width:calc(100% - 28px);overflow:hidden;text-overflow:ellipsis}
+.banner.off{background:#3b3157}
+.tag{position:absolute;transform:translate(-50%,-100%);pointer-events:auto;cursor:pointer;background:var(--hud);color:#fff;border:0;border-radius:999px;padding:4px 10px 4px 6px;font:600 12px/1.2 Inter,sans-serif;white-space:nowrap;display:flex;align-items:center;gap:6px;min-height:0}
+.tag i{width:10px;height:10px;border-radius:50%;flex:none}.tag.off{background:#55526e}.tag.off i{background:#9a98b0!important}
+.tag span{color:#c9c6e6;font-weight:400}
+.bub{position:absolute;transform:translate(-50%,-100%);background:#fff;color:#151515;font-size:12px;font-weight:600;padding:6px 10px;border-radius:12px;white-space:nowrap;box-shadow:0 4px 12px rgb(0 0 0/.18)}
+.bub::after{content:"";position:absolute;left:50%;bottom:-6px;margin-left:-6px;border:6px solid transparent;border-bottom:0;border-top-color:#fff}
+.hud{z-index:2;position:absolute;left:12px;right:12px;bottom:12px;background:var(--hud);color:#fff;border-radius:18px;padding:12px 16px;pointer-events:auto;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:6px 18px;align-items:center}
+.hud h3{margin:0;font:700 11px/1 Inter,sans-serif;letter-spacing:.04em;color:#b9b6d6;grid-column:1}
+.log{list-style:none;margin:0;padding:0;font-size:13px;line-height:1.5;min-height:58px;grid-column:1}
+.log li{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.log li b{font-variant-numeric:tabular-nums;margin-right:6px}.log li.empty{color:#b9b6d6;white-space:normal}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;border-left:1px solid #34315a;padding-left:16px;grid-column:2;grid-row:1/3}
+.stats b{font:700 22px/1 "Space Grotesk",sans-serif;display:block;font-variant-numeric:tabular-nums}.stats small{font-size:12px;color:#b9b6d6}
+button{font:600 15px/1.2 Inter,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;min-height:44px;padding:10px 14px;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible{outline:3px solid var(--or);outline-offset:2px}
+.ctrl{position:absolute;top:96px;right:14px;pointer-events:auto;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.ctrl button{background:var(--hud);color:#fff;border:0;min-width:44px}
+.below{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;margin-top:16px}
+aside{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px}
+aside h2{font:700 24px/1.1 "Space Grotesk",sans-serif;margin:6px 0 8px}
+aside h4{margin:16px 0 6px;font-size:14px}
+.chip{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.state{font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;background:#55526e;color:#fff}.state.ok{background:#188038}
+.dot{width:12px;height:12px;border-radius:4px;display:inline-block;flex:none}
+aside p{margin:0 0 10px}
+.check{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-top:1px solid var(--line);cursor:pointer}
+.check input{width:20px;height:20px;margin:1px 0 0;accent-color:#188038;flex:none}
+.check.done span{text-decoration:line-through;color:var(--muted)}
+.rec{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.rec b{font:700 26px/1 "Space Grotesk",sans-serif;min-width:2ch;text-align:right;font-variant-numeric:tabular-nums}
+dl{margin:0;display:grid;gap:8px}dl div{border-top:1px solid var(--line);padding-top:8px}
+dt{font-size:13px;color:var(--muted)}dd{margin:2px 0 0}
+.prog{height:8px;border-radius:99px;background:var(--line);overflow:hidden;margin:6px 0 2px}.prog i{display:block;height:100%;background:#188038}
+.save{font-size:13px;color:var(--muted);margin-top:12px}
+.btns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-content:start}
+.btns button{padding:8px 10px}
+.btns button{display:flex;align-items:center;gap:10px;text-align:left}
+.btns button[aria-pressed=true]{border-color:var(--or);box-shadow:inset 0 0 0 1px var(--or)}
+.btns small{display:block;font-weight:400;color:var(--muted);font-size:13px}
+.src{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+.src h4{margin:0 0 6px}
+.src input[type=url]{width:100%;font:15px/1.3 Inter,sans-serif;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);min-height:44px}
+.src .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
+.src .note{font-size:13px;color:var(--muted);margin:6px 0 0}
+.src .err{font-size:14px;color:#c5221f;margin:6px 0 0}
+.src label.file{display:inline-flex;align-items:center;min-height:44px;padding:10px 14px;border:1px dashed var(--line);border-radius:12px;cursor:pointer;font-weight:600;font-size:15px}
+.src label.file input{position:absolute;opacity:0;width:1px;height:1px}
+.src label.file:focus-within{outline:3px solid var(--or);outline-offset:2px}
+@media(max-width:600px){.drawer{left:12px;width:auto}}
+@media(max-width:900px){.fig.open .hud{right:12px}.hud{grid-template-columns:minmax(0,1fr)}.stats{grid-column:1;grid-row:auto;border-left:0;padding-left:0;border-top:1px solid #34315a;padding-top:10px}}
+@media(max-width:820px){.banner{top:64px;font-size:13px}}
+@media(max-width:600px){.ctrl{top:110px}.stats b{font-size:18px}.log li:nth-child(3){display:none}.log{min-height:40px}.tag span{display:none}}
+</style>
+</head>
+<body>
+  <div class="fig" id="fig">
+    <div class="ov" id="ov">
+      <div class="brand"><i id="lamp"></i><span><b>Kantor AI Affiliate</b><small id="setupTxt">Setup 0/14 langkah</small></span></div>
+      <div class="clock"><b id="clock">--.--</b><small id="date"></small></div>
+      <div class="banner off" id="banner">Kantor belum buka</div>
+      <div class="ctrl">
+        <button type="button" id="menu" aria-expanded="false" aria-controls="drawer">☰ Panel</button>
+        <button type="button" id="reset" aria-label="Lihat seluruh kantor" title="Lihat seluruh kantor">⤢</button>
+        <button type="button" id="fs" aria-label="Layar penuh" title="Layar penuh">⛶</button>
+      </div>
+      <div class="hud">
+        <h3>Log kerja</h3>
+        <ul class="log" id="log"></ul>
+        <div class="stats">
+          <div><b id="s0">0</b><small>produk diriset</small></div>
+          <div><b id="s1">0</b><small>script</small></div>
+          <div><b id="s2">0</b><small>video jadi</small></div>
+          <div><b id="s3">0</b><small>video tayang</small></div>
+        </div>
+      </div>
+      <div class="drawer" id="drawer" role="dialog" aria-label="Panel kantor" hidden>
+        <div class="dhead"><b>Panel kantor</b><button type="button" id="close" aria-label="Tutup panel">✕</button></div>
+        <div class="btns" id="btns"></div>
+        <aside id="panel" aria-live="polite"></aside>
+      </div>
+    </div>
+  </div>
+
+
+<script src="config.js"></script>
+<script src="config.local.js" onerror="void 0"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="sheets.js"></script>
+<script src="scene.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

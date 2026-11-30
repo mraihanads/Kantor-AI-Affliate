@@ -25,6 +25,26 @@ GOOGLE_SHEETS_HEADERS = [
     "Status",
 ]
 
+KANTOR_WORKSHEET_NAME = "Papan Kerja"
+KANTOR_HEADERS = [
+    "ID",
+    "Keyword",
+    "Produk",
+    "Harga",
+    "Komisi",
+    "Foto Produk",
+    "Link",
+    "Script",
+    "Prompt Storyboard",
+    "Storyboard",
+    "Prompt Flow",
+    "Caption",
+    "Link Video",
+    "Status",
+    "Tgl Riset",
+]
+KANTOR_STATUS_LIST = ["Riset", "Script", "Video", "Siap Posting", "Tayang"]
+
 
 @dataclass(frozen=True)
 class SpreadsheetInfo:
@@ -411,3 +431,388 @@ class GoogleSheetsClient:
             duplicate_skipped=False,
             updated_range=updated_range,
         )
+
+    # ------------------------------------------------------------------ Kantor AI ("Papan Kerja")
+    @staticmethod
+    def _col_index_to_letter(col_idx_zero_based: int) -> str:
+        """Convert 0-based column index to A1 column letter (e.g. 0 -> A, 20 -> U)."""
+        n = col_idx_zero_based + 1
+        letters: list[str] = []
+        while n > 0:
+            n, rem = divmod(n - 1, 26)
+            letters.append(chr(65 + rem))
+        return "".join(reversed(letters))
+
+    def ensure_kantor_worksheet(self, spreadsheet_id: str) -> str:
+        """Ensure the `Papan Kerja` tab exists with the 21 Kantor AI headers and Status validation."""
+        clean_id = extract_or_validate_spreadsheet_id(spreadsheet_id)
+        service = self._get_service()
+        try:
+            meta = (
+                service.spreadsheets()
+                .get(
+                    spreadsheetId=clean_id,
+                    fields="sheets.properties(sheetId,title)",
+                )
+                .execute()
+            )
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise SheetsWriteError(
+                f"Gagal memeriksa tab '{KANTOR_WORKSHEET_NAME}': {safe_err}"
+            ) from exc
+
+        sheets_list = meta.get("sheets") or []
+        existing_sheet_id: int | None = None
+        for item in sheets_list:
+            props = item.get("properties") if isinstance(item, dict) else None
+            if isinstance(props, dict) and props.get("title") == KANTOR_WORKSHEET_NAME:
+                existing_sheet_id = props.get("sheetId")
+                break
+
+        created_tab = False
+        if existing_sheet_id is None:
+            try:
+                add_resp = (
+                    service.spreadsheets()
+                    .batchUpdate(
+                        spreadsheetId=clean_id,
+                        body={
+                            "requests": [
+                                {
+                                    "addSheet": {
+                                        "properties": {
+                                            "title": KANTOR_WORKSHEET_NAME,
+                                            "gridProperties": {"frozenRowCount": 1},
+                                        }
+                                    }
+                                }
+                            ]
+                        },
+                    )
+                    .execute()
+                )
+                replies = add_resp.get("replies") or []
+                if replies and isinstance(replies[0], dict):
+                    existing_sheet_id = (
+                        replies[0]
+                        .get("addSheet", {})
+                        .get("properties", {})
+                        .get("sheetId")
+                    )
+                created_tab = True
+            except Exception as exc:
+                safe_err = sanitize_google_error(exc)
+                raise SheetsWriteError(
+                    f"Gagal membuat tab '{KANTOR_WORKSHEET_NAME}': {safe_err}"
+                ) from exc
+
+        quoted_tab = _quote_sheet_title(KANTOR_WORKSHEET_NAME)
+        last_col_letter = self._col_index_to_letter(len(KANTOR_HEADERS) - 1)
+        try:
+            head_resp = (
+                service.spreadsheets()
+                .values()
+                .get(
+                    spreadsheetId=clean_id,
+                    range=f"{quoted_tab}!A1:{last_col_letter}1",
+                )
+                .execute()
+            )
+            head_rows = head_resp.get("values") or []
+            needs_header = not head_rows or all(not str(c).strip() for c in head_rows[0])
+            if needs_header:
+                service.spreadsheets().values().update(
+                    spreadsheetId=clean_id,
+                    range=f"{quoted_tab}!A1:{last_col_letter}1",
+                    valueInputOption="RAW",
+                    body={"values": [KANTOR_HEADERS]},
+                ).execute()
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise SheetsWriteError(
+                f"Gagal menyiapkan header tab '{KANTOR_WORKSHEET_NAME}': {safe_err}"
+            ) from exc
+
+        if created_tab and existing_sheet_id is not None:
+            status_col_idx = KANTOR_HEADERS.index("Status")
+            try:
+                service.spreadsheets().batchUpdate(
+                    spreadsheetId=clean_id,
+                    body={
+                        "requests": [
+                            {
+                                "repeatCell": {
+                                    "range": {
+                                        "sheetId": existing_sheet_id,
+                                        "startRowIndex": 0,
+                                        "endRowIndex": 1,
+                                        "startColumnIndex": 0,
+                                        "endColumnIndex": len(KANTOR_HEADERS),
+                                    },
+                                    "cell": {
+                                        "userEnteredFormat": {
+                                            "backgroundColor": {
+                                                "red": 0.094,
+                                                "green": 0.502,
+                                                "blue": 0.220,
+                                            },
+                                            "textFormat": {
+                                                "foregroundColor": {
+                                                    "red": 1.0,
+                                                    "green": 1.0,
+                                                    "blue": 1.0,
+                                                },
+                                                "bold": True,
+                                            },
+                                        }
+                                    },
+                                    "fields": "userEnteredFormat(backgroundColor,textFormat)",
+                                }
+                            },
+                            {
+                                "setDataValidation": {
+                                    "range": {
+                                        "sheetId": existing_sheet_id,
+                                        "startRowIndex": 1,
+                                        "endRowIndex": 1000,
+                                        "startColumnIndex": status_col_idx,
+                                        "endColumnIndex": status_col_idx + 1,
+                                    },
+                                    "rule": {
+                                        "condition": {
+                                            "type": "ONE_OF_LIST",
+                                            "values": [
+                                                {"userEnteredValue": st}
+                                                for st in KANTOR_STATUS_LIST
+                                            ],
+                                        },
+                                        "showCustomUi": True,
+                                        "strict": False,
+                                    },
+                                }
+                            },
+                        ]
+                    },
+                ).execute()
+            except Exception:
+                # Formatting is non-critical; never fail workspace setup if styling fails
+                pass
+
+        return KANTOR_WORKSHEET_NAME
+
+    def read_kantor_rows(self, spreadsheet_id: str) -> list[list[str]]:
+        """Read all rows (including header) from `Papan Kerja`."""
+        clean_id = extract_or_validate_spreadsheet_id(spreadsheet_id)
+        service = self._get_service()
+        quoted_tab = _quote_sheet_title(KANTOR_WORKSHEET_NAME)
+        last_col_letter = self._col_index_to_letter(len(KANTOR_HEADERS) - 1)
+        try:
+            resp = (
+                service.spreadsheets()
+                .values()
+                .get(
+                    spreadsheetId=clean_id,
+                    range=f"{quoted_tab}!A1:{last_col_letter}",
+                )
+                .execute()
+            )
+            return resp.get("values") or []
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise SheetsWriteError(
+                f"Gagal membaca data '{KANTOR_WORKSHEET_NAME}': {safe_err}"
+            ) from exc
+
+    def queue_products_to_kantor(
+        self, spreadsheet_id: str, rows: list[SheetProductRow]
+    ) -> int:
+        """Append non-duplicate collected products into `Papan Kerja` with auto `vidNNN` IDs."""
+        import re
+
+        if not rows:
+            return 0
+        clean_id = extract_or_validate_spreadsheet_id(spreadsheet_id)
+        self.ensure_kantor_worksheet(clean_id)
+        existing = self.read_kantor_rows(clean_id)
+        headers = existing[0] if existing else list(KANTOR_HEADERS)
+        col_map = {
+            str(h).strip().lower(): idx for idx, h in enumerate(headers) if str(h).strip()
+        }
+        width = max(len(headers), len(KANTOR_HEADERS))
+
+        id_idx = col_map.get("id", 0)
+        produk_idx = col_map.get("produk", 2)
+        link_idx = col_map.get("link", 9)
+
+        existing_links: set[str] = set()
+        existing_products: set[str] = set()
+        max_id = 0
+
+        for r in existing[1:]:
+            if len(r) > id_idx:
+                m = re.match(r"^vid(\d+)$", str(r[id_idx]).strip(), re.IGNORECASE)
+                if m:
+                    max_id = max(max_id, int(m.group(1)))
+            if len(r) > link_idx and str(r[link_idx]).strip():
+                norm_l = normalize_url(str(r[link_idx]))
+                if norm_l:
+                    existing_links.add(norm_l)
+            if len(r) > produk_idx and str(r[produk_idx]).strip():
+                norm_p = normalize_title(str(r[produk_idx]))
+                if norm_p:
+                    existing_products.add(norm_p)
+
+        to_append: list[list[str]] = []
+        for item in rows:
+            title = (item.product_title or "").strip()
+            if not title:
+                continue
+            link = (item.affiliate_link or "").strip()
+            norm_l = normalize_url(link) if link else ""
+            norm_p = normalize_title(title)
+            if (norm_l and norm_l in existing_links) or (
+                norm_p and norm_p in existing_products
+            ):
+                continue
+
+            if norm_l:
+                existing_links.add(norm_l)
+            if norm_p:
+                existing_products.add(norm_p)
+
+            max_id += 1
+            vid_id = f"vid{max_id:03d}"
+            row_vals = [""] * width
+
+            def _set(col_name: str, val: str) -> None:
+                idx = col_map.get(col_name)
+                if idx is not None and idx < width and val:
+                    row_vals[idx] = val
+
+            _set("id", vid_id)
+            _set("keyword", (item.keyword or "").strip())
+            _set("produk", title)
+            _set("foto produk", (item.screenshot_link or "").strip())
+            _set("link", link)
+            _set("status", "Riset")
+
+            ts = (item.collected_timestamp or "").strip()
+            if ts:
+                m_ts = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", ts)
+                if m_ts:
+                    ts = f"{int(m_ts.group(3)):02d}/{int(m_ts.group(2)):02d}/{m_ts.group(1)}"
+            _set("tgl riset", ts)
+            to_append.append(row_vals)
+
+        if not to_append:
+            return 0
+
+        service = self._get_service()
+        quoted_tab = _quote_sheet_title(KANTOR_WORKSHEET_NAME)
+        last_col_letter = self._col_index_to_letter(width - 1)
+        try:
+            service.spreadsheets().values().append(
+                spreadsheetId=clean_id,
+                range=f"{quoted_tab}!A:{last_col_letter}",
+                valueInputOption="USER_ENTERED",
+                insertDataOption="INSERT_ROWS",
+                body={"values": to_append},
+            ).execute()
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise SheetsWriteError(
+                f"Gagal menambahkan produk ke '{KANTOR_WORKSHEET_NAME}': {safe_err}"
+            ) from exc
+
+        # Best-effort: prevent appended rows from inheriting green header styling
+        try:
+            meta = (
+                service.spreadsheets()
+                .get(spreadsheetId=clean_id, fields="sheets.properties(sheetId,title)")
+                .execute()
+            )
+            tab_id = next(
+                (
+                    item.get("properties", {}).get("sheetId")
+                    for item in (meta.get("sheets") or [])
+                    if isinstance(item, dict)
+                    and item.get("properties", {}).get("title") == KANTOR_WORKSHEET_NAME
+                ),
+                None,
+            )
+            if tab_id is not None:
+                start_row_idx = max(1, len(existing))
+                service.spreadsheets().batchUpdate(
+                    spreadsheetId=clean_id,
+                    body={
+                        "requests": [
+                            {
+                                "repeatCell": {
+                                    "range": {
+                                        "sheetId": tab_id,
+                                        "startRowIndex": start_row_idx,
+                                        "endRowIndex": start_row_idx + len(to_append),
+                                        "startColumnIndex": 0,
+                                        "endColumnIndex": width,
+                                    },
+                                    "cell": {
+                                        "userEnteredFormat": {
+                                            "backgroundColor": {"red": 1.0, "green": 1.0, "blue": 1.0},
+                                            "textFormat": {
+                                                "foregroundColor": {"red": 0.0, "green": 0.0, "blue": 0.0},
+                                                "bold": False,
+                                            },
+                                        }
+                                    },
+                                    "fields": "userEnteredFormat(backgroundColor,textFormat)",
+                                }
+                            }
+                        ]
+                    },
+                ).execute()
+        except Exception:
+            pass
+
+        self.logger.info(
+            f"{len(to_append)} produk ditambahkan otomatis ke tab '{KANTOR_WORKSHEET_NAME}'."
+        )
+        return len(to_append)
+
+    def update_kantor_cells(
+        self,
+        spreadsheet_id: str,
+        row_num: int,
+        updates: dict[str, Any],
+        header_map: dict[str, int],
+    ) -> None:
+        """Update specific named columns in `Papan Kerja` for a 1-based row number."""
+        if not updates:
+            return
+        clean_id = extract_or_validate_spreadsheet_id(spreadsheet_id)
+        quoted_tab = _quote_sheet_title(KANTOR_WORKSHEET_NAME)
+        data_entries: list[dict[str, Any]] = []
+        for col_name, val in updates.items():
+            idx = header_map.get(col_name.strip().lower())
+            if idx is None:
+                continue
+            col_letter = self._col_index_to_letter(idx)
+            data_entries.append(
+                {
+                    "range": f"{quoted_tab}!{col_letter}{row_num}",
+                    "values": [["" if val is None else val]],
+                }
+            )
+        if not data_entries:
+            return
+        service = self._get_service()
+        try:
+            service.spreadsheets().values().batchUpdate(
+                spreadsheetId=clean_id,
+                body={"valueInputOption": "USER_ENTERED", "data": data_entries},
+            ).execute()
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise SheetsWriteError(
+                f"Gagal memperbarui baris {row_num} di '{KANTOR_WORKSHEET_NAME}': {safe_err}"
+            ) from exc

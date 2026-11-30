@@ -458,6 +458,7 @@ class GoogleIntegrationManager:
         sheet_tab: str | None = None
         existing_sigs: set[str] | None = None
         sig_row_map: dict[str, int] | None = None
+        queued_kantor_rows: list[SheetProductRow] = []
 
         try:
             sheet_tab, existing_sigs, sig_row_map = self.sheets_client.ensure_headers_and_load_existing(
@@ -563,6 +564,7 @@ class GoogleIntegrationManager:
                     summary.sheets_duplicates_skipped += 1
                 else:
                     summary.sheets_written += 1
+                    queued_kantor_rows.append(sheet_row)
 
                 if (
                     self.config.cleanup_local_screenshots
@@ -595,7 +597,55 @@ class GoogleIntegrationManager:
                 synced_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             )
 
+        if queued_kantor_rows:
+            try:
+                self.sheets_client.queue_products_to_kantor(
+                    self.config.google_spreadsheet_id,
+                    queued_kantor_rows,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.logger.warning(
+                    f"Sinkronisasi otomatis ke tab Papan Kerja dilewati: {sanitize_google_error(exc)}"
+                )
+
         return summary
+
+    def _best_effort_setup_kantor_workspace(
+        self,
+        *,
+        folder_id: str,
+        spreadsheet_id: str,
+    ) -> None:
+        """Best-effort provisioning of Kantor AI Drive subfolders and `Papan Kerja` tab."""
+        try:
+            self.ensure_kantor_ai_workspace(
+                folder_id=folder_id,
+                spreadsheet_id=spreadsheet_id,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning(
+                f"Penyiapan otomatis workspace Kantor AI dilewati: {sanitize_google_error(exc)}"
+            )
+
+    def ensure_kantor_ai_workspace(
+        self,
+        *,
+        folder_id: str = "",
+        spreadsheet_id: str = "",
+    ) -> dict[str, str]:
+        """Ensure Kantor AI Drive subfolders (`Foto Produk`, `Siap Posting`) and `Papan Kerja` sheet tab."""
+        target_folder = (folder_id or self.config.google_drive_folder_id or "").strip()
+        target_sheet = (spreadsheet_id or self.config.google_spreadsheet_id or "").strip()
+        result: dict[str, str] = {}
+        if target_folder:
+            foto_info = self.drive_client.ensure_subfolder(target_folder, "Foto Produk")
+            siap_info = self.drive_client.ensure_subfolder(target_folder, "Siap Posting")
+            result["foto_produk_folder_id"] = foto_info.folder_id
+            result["siap_posting_folder_id"] = siap_info.folder_id
+        if target_sheet:
+            tab_name = self.sheets_client.ensure_kantor_worksheet(target_sheet)
+            result["papan_kerja_tab"] = tab_name
+        return result
 
     def retry_unsynced_products(self, keyword: str | None = None) -> GoogleSyncSummary:
         """Safely retry pending or failed Drive uploads and Sheets writes stored in collector.db."""

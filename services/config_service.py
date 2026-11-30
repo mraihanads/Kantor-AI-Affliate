@@ -194,6 +194,22 @@ class ConfigService:
             )
             return self.reload()
 
+    def set_gemini_api_key(self, raw_key: str) -> AppConfig:
+        """Validate and persist Gemini API key to user `.env` without logging it."""
+        cleaned = (raw_key or "").strip()
+        if cleaned and len(cleaned) < 20:
+            raise InvalidInputError(
+                "Format Gemini API key tidak valid (minimal 20 karakter, tanpa spasi)."
+            )
+        if any(ch.isspace() for ch in cleaned):
+            raise InvalidInputError("Gemini API key tidak boleh mengandung spasi.")
+        return self._write_key_and_reload("GEMINI_API_KEY", cleaned)
+
+    def set_gemini_model(self, model_name: str) -> AppConfig:
+        """Persist preferred Gemini model name to user `.env`."""
+        cleaned = (model_name or "").strip() or "gemini-3.8-flash"
+        return self._write_key_and_reload("GEMINI_MODEL", cleaned)
+
     def set_oauth_client_config(
         self,
         client_id: str,

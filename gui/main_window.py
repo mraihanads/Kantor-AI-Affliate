@@ -25,6 +25,7 @@ from gui.pages.collector_page import CollectorPage
 from gui.pages.dashboard_page import DashboardPage
 from gui.pages.google_page import GooglePage
 from gui.pages.history_page import HistoryPage
+from gui.pages.kantor_ai_page import KantorAiPage
 from gui.pages.products_page import ProductsPage
 from gui.pages.session_page import SessionPage
 from gui.pages.settings_page import SettingsPage
@@ -38,6 +39,7 @@ from gui.theme import (
 from services.collector_service import CollectorService
 from services.config_service import ConfigService
 from services.google_service import GoogleService
+from services.kantor_ai_service import KantorAiService
 from services.session_service import SessionService
 
 
@@ -105,6 +107,13 @@ SUB_PAGES: tuple[NavPageSpec, ...] = (
         header_subtitle="Hubungkan akun Google untuk penyimpanan otomatis ke Drive dan Spreadsheet",
         in_sidebar=False,
     ),
+    NavPageSpec(
+        key="kantor_ai",
+        nav_label="Kantor AI",
+        header_title="Kantor AI (Raka, Sasa & 3D)",
+        header_subtitle="Otomatisasi analisis produk, script UGC, dan Dashboard Kantor 3D",
+        in_sidebar=False,
+    ),
 )
 
 
@@ -119,6 +128,7 @@ class MainWindow(QMainWindow):
         collector_service: CollectorService,
         theme_manager: ThemeManager | None = None,
         log_bridge: GuiLogBridgeHandler | None = None,
+        kantor_service: KantorAiService | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -126,6 +136,11 @@ class MainWindow(QMainWindow):
         self.session_service = session_service
         self.google_service = google_service
         self.collector_service = collector_service
+        self.kantor_service = kantor_service or KantorAiService(
+            config_service=config_service,
+            google_service=google_service,
+            logger=google_service._logger,
+        )
         self.theme_manager = theme_manager or ThemeManager("dark")
         self.log_bridge = log_bridge
 
@@ -203,6 +218,13 @@ class MainWindow(QMainWindow):
             sidebar_layout.addWidget(btn)
 
         sidebar_layout.addStretch(1)
+
+        self.kantor_ai_btn = QPushButton("🤖  Kantor AI ↗")
+        self.kantor_ai_btn.setObjectName("ThemeSwitchButton")
+        self.kantor_ai_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.kantor_ai_btn.clicked.connect(lambda: self.navigate_to("kantor_ai"))
+        sidebar_layout.addWidget(self.kantor_ai_btn)
+        sidebar_layout.addSpacing(6)
 
         self.theme_btn = QPushButton("Light Mode")
         self.theme_btn.setObjectName("ThemeSwitchButton")
@@ -344,6 +366,15 @@ class MainWindow(QMainWindow):
         )
         self.settings_page.settings_saved.connect(self._on_settings_saved)
 
+        self.kantor_ai_page = KantorAiPage(
+            config_service=self.config_service,
+            google_service=self.google_service,
+            kantor_service=self.kantor_service,
+            theme_mode=self.theme_manager.mode,
+            parent=self.page_stack,
+        )
+        self.kantor_ai_page.navigate_requested.connect(self.navigate_to)
+
         initial_pages: dict[str, QWidget] = {
             "dashboard": self.dashboard_page,
             "collector": self.collector_page,
@@ -352,6 +383,7 @@ class MainWindow(QMainWindow):
             "settings": self.settings_page,
             "session": self.session_page,
             "google": self.google_page,
+            "kantor_ai": self.kantor_ai_page,
         }
 
         for key, widget in initial_pages.items():
@@ -389,6 +421,7 @@ class MainWindow(QMainWindow):
 
     def _on_google_changed(self) -> None:
         self.dashboard_page.refresh_dashboard()
+        self.kantor_ai_page.refresh_state()
         self.refresh_header_statuses()
 
     def _on_settings_saved(self) -> None:
@@ -396,6 +429,7 @@ class MainWindow(QMainWindow):
         self.collector_page.refresh_session_state()
         self.session_page.refresh_status()
         self.google_page.refresh_status()
+        self.kantor_ai_page.refresh_state()
         self.refresh_header_statuses()
 
     def set_page_widget(self, page_key: str, widget: QWidget) -> None:
@@ -541,6 +575,7 @@ class MainWindow(QMainWindow):
         self.history_page.set_theme_mode(new_mode)
         self.session_page.set_theme_mode(new_mode)
         self.google_page.set_theme_mode(new_mode)
+        self.kantor_ai_page.set_theme_mode(new_mode)
         self.settings_page.set_theme_mode(new_mode)
         self.settings_page.sync_theme_selection(new_mode)
         self.refresh_header_statuses()
@@ -562,5 +597,6 @@ class MainWindow(QMainWindow):
         self.collector_page.shutdown_worker_safely(wait_ms=3000)
         self.session_page.shutdown_worker_safely()
         self.google_page.shutdown_worker_safely()
+        self.kantor_ai_page.shutdown_worker_safely()
         self.settings_page.shutdown_worker_safely()
         super().closeEvent(event)

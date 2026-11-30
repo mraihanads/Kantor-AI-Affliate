@@ -181,6 +181,8 @@ class AppConfig:
     google_oauth_client_id: str = ""
     google_oauth_client_secret: str = ""
     google_oauth_config_path: Path | None = None
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.8-flash"
     test_mode: bool = False
 
     @property
@@ -357,6 +359,8 @@ class AppConfig:
         auto_sync_google = _parse_bool(source.get("AUTO_SYNC_GOOGLE"), default=True)
         google_oauth_client_id = (source.get("GOOGLE_OAUTH_CLIENT_ID") or "").strip()
         google_oauth_client_secret = (source.get("GOOGLE_OAUTH_CLIENT_SECRET") or "").strip()
+        gemini_api_key = (source.get("GEMINI_API_KEY") or "").strip()
+        gemini_model = (source.get("GEMINI_MODEL") or "gemini-3.8-flash").strip() or "gemini-3.8-flash"
 
         return cls(
             base_dir=resolved_base,
@@ -388,6 +392,8 @@ class AppConfig:
             google_oauth_client_id=google_oauth_client_id,
             google_oauth_client_secret=google_oauth_client_secret,
             google_oauth_config_path=google_oauth_config_path,
+            gemini_api_key=gemini_api_key,
+            gemini_model=gemini_model,
             test_mode=test_mode,
         )
 

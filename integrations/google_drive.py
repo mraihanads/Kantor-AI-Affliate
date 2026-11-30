@@ -461,3 +461,191 @@ class GoogleDriveClient:
             file_name=str(created.get("name") or unique_name),
             web_view_link=web_link,
         )
+
+    def ensure_subfolder(
+        self, parent_folder_id: str, subfolder_name: str
+    ) -> DriveFolderInfo:
+        """Reuse or create a subfolder inside `parent_folder_id` (e.g. `Foto Produk`, `Siap Posting`)."""
+        clean_parent = extract_or_validate_drive_folder_id(parent_folder_id)
+        clean_name = (subfolder_name or "").strip()
+        if not clean_name:
+            raise InvalidInputError("Nama subfolder Google Drive tidak boleh kosong.")
+        service = self._get_service()
+        escaped_parent = _escape_drive_query_literal(clean_parent)
+        escaped_name = _escape_drive_query_literal(clean_name)
+        query = (
+            f"'{escaped_parent}' in parents "
+            f"and mimeType = '{DRIVE_FOLDER_MIME}' "
+            f"and name = '{escaped_name}' "
+            f"and trashed = false"
+        )
+        try:
+            resp = (
+                service.files()
+                .list(
+                    q=query,
+                    fields="files(id, name, trashed)",
+                    pageSize=5,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute()
+            )
+            candidates = [
+                f
+                for f in (resp.get("files") or [])
+                if isinstance(f, dict) and not f.get("trashed") and f.get("id")
+            ]
+            if candidates:
+                fid = str(candidates[0]["id"]).strip()
+                fname = str(candidates[0].get("name") or clean_name)
+                return DriveFolderInfo(folder_id=fid, name=fname, created=False)
+
+            created = (
+                service.files()
+                .create(
+                    body={
+                        "name": clean_name,
+                        "mimeType": DRIVE_FOLDER_MIME,
+                        "parents": [clean_parent],
+                        "appProperties": {
+                            "app": APP_IDENTIFIER_TAG,
+                            "role": "kantor_ai_subfolder",
+                        },
+                    },
+                    fields="id, name",
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+            fid = str(created.get("id") or "").strip()
+            if not fid:
+                raise DriveUploadError(
+                    f"Google Drive tidak mengembalikan ID untuk subfolder '{clean_name}'."
+                )
+            return DriveFolderInfo(
+                folder_id=fid,
+                name=str(created.get("name") or clean_name),
+                created=True,
+            )
+        except (DriveUploadError, InvalidInputError):
+            raise
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise DriveUploadError(
+                f"Gagal menyiapkan subfolder '{clean_name}' di Google Drive: {safe_err}"
+            ) from exc
+
+    def download_image_bytes(self, file_url_or_id: str) -> tuple[str, bytes]:
+        """Download image bytes from a Google Drive link/ID (using OAuth) or direct HTTPS URL."""
+        import io
+        import re
+        import urllib.request
+
+        raw = (file_url_or_id or "").strip()
+        if not raw:
+            raise DriveUploadError("Link Foto Produk kosong.")
+
+        m = re.search(r"/d/([-\w]{15,})", raw) or re.search(r"[?&]id=([-\w]{15,})", raw)
+        file_id = m.group(1) if m else (raw if re.fullmatch(r"[-\w]{15,}", raw) else "")
+
+        if file_id:
+            service = self._get_service()
+            try:
+                from googleapiclient.http import MediaIoBaseDownload
+
+                meta = (
+                    service.files()
+                    .get(fileId=file_id, fields="mimeType", supportsAllDrives=True)
+                    .execute()
+                )
+                mime_type = str(meta.get("mimeType") or "image/png").split(";")[0].strip()
+                if not mime_type.startswith("image/"):
+                    raise DriveUploadError(
+                        f"File Drive bukan gambar (mimeType={mime_type})."
+                    )
+                request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
+                buf = io.BytesIO()
+                downloader = MediaIoBaseDownload(buf, request)
+                done = False
+                while not done:
+                    _, done = downloader.next_chunk()
+                return mime_type, buf.getvalue()
+            except DriveUploadError:
+                raise
+            except Exception as exc:
+                safe_err = sanitize_google_error(exc)
+                raise DriveUploadError(
+                    f"Gagal mengunduh gambar dari Google Drive: {safe_err}"
+                ) from exc
+
+        if raw.startswith("https://") or raw.startswith("http://"):
+            try:
+                req = urllib.request.Request(raw, headers={"User-Agent": "KantorAI/1.0"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    mime_type = str(resp.headers.get_content_type() or "image/png").split(";")[0].strip()
+                    if not mime_type.startswith("image/"):
+                        raise DriveUploadError(
+                            f"URL Foto Produk bukan gambar ({mime_type})."
+                        )
+                    return mime_type, resp.read()
+            except DriveUploadError:
+                raise
+            except Exception as exc:
+                raise DriveUploadError(
+                    f"Gagal mengunduh gambar dari URL: {sanitize_google_error(exc)}"
+                ) from exc
+
+        raise DriveUploadError("Format link Foto Produk tidak dikenali.")
+
+    def upload_image_bytes(
+        self,
+        *,
+        image_bytes: bytes,
+        file_name: str,
+        folder_id: str,
+        mime_type: str = "image/png",
+    ) -> DriveUploadResult:
+        """Upload generated image bytes (e.g. Storyboard 2x2 grid) into a Google Drive folder."""
+        import io
+
+        clean_folder_id = extract_or_validate_drive_folder_id(folder_id)
+        if not image_bytes:
+            raise DriveUploadError("Data gambar kosong untuk diunggah ke Google Drive.")
+        safe_name = (file_name or "storyboard.png").strip()
+        service = self._get_service()
+        try:
+            from googleapiclient.http import MediaIoBaseUpload
+
+            media = MediaIoBaseUpload(
+                io.BytesIO(image_bytes),
+                mimetype=mime_type or "image/png",
+                resumable=False,
+            )
+            created = (
+                service.files()
+                .create(
+                    body={"name": safe_name, "parents": [clean_folder_id]},
+                    media_body=media,
+                    fields="id, name, webViewLink",
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise DriveUploadError(
+                f"Gagal mengunggah gambar '{safe_name}' ke Google Drive: {safe_err}"
+            ) from exc
+
+        file_id = str(created.get("id") or "").strip()
+        if not file_id:
+            raise DriveUploadError("Upload gambar ke Google Drive gagal: file ID kosong.")
+        web_link = str(created.get("webViewLink") or "").strip() or (
+            f"https://drive.google.com/file/d/{file_id}/view"
+        )
+        return DriveUploadResult(
+            file_id=file_id,
+            file_name=str(created.get("name") or safe_name),
+            web_view_link=web_link,
+        )

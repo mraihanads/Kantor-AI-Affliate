@@ -64,7 +64,7 @@ class KantorAiService:
         self,
         *,
         max_calls: int = 8,
-        delay_seconds: float = 3.0,
+        delay_seconds: float = 1.5,
         on_progress: Callable[[str], None] | None = None,
     ) -> KantorAgentRunSummary:
         """Run Raka & Sasa on all pending `Riset` rows in `Papan Kerja`."""

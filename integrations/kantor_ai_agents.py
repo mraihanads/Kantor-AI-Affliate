@@ -537,7 +537,7 @@ class KantorAiAgentRunner:
         *,
         drive_folder_id: str = "",
         max_calls: int = 8,
-        delay_seconds: float = 3.0,
+        delay_seconds: float = 1.5,
         on_progress: Callable[[str], None] | None = None,
     ) -> KantorAgentRunSummary:
         """Process `Papan Kerja` rows in status `Riset` that have no `Script` yet."""

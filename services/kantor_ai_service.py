@@ -54,11 +54,19 @@ class KantorAiService:
             }
 
     def ensure_workspace(self) -> dict[str, str]:
-        """Ensure `Foto Produk`, `Siap Posting`, and `Papan Kerja` exist for the connected user."""
+        """Ensure `Foto Produk`, `Siap Posting`, and `Papan Kerja` exist and sync unqueued rows."""
         ready, reason = self._google_service.is_ready_for_sync()
         if not ready:
             raise GoogleIntegrationError(reason)
-        return self._google_service.manager.ensure_kantor_ai_workspace()
+        res = self._google_service.manager.ensure_kantor_ai_workspace()
+        cfg = self._config_service.get_config()
+        try:
+            self._google_service.manager.sheets_client.sync_collector_sheet_to_kantor(
+                cfg.google_spreadsheet_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._logger.warning(f"Backfill Sheet1 -> Papan Kerja dilewati: {exc}")
+        return res
 
     def run_agents(
         self,
@@ -97,8 +105,14 @@ class KantorAiService:
             if on_progress is not None:
                 on_progress(msg)
 
-        self._set_live_status(active=True, agent="raka", task="Memeriksa antrean Papan Kerja...")
+        self._set_live_status(active=True, agent="raka", task="Menarik antrean produk ke Papan Kerja...")
         try:
+            try:
+                self._google_service.manager.sheets_client.sync_collector_sheet_to_kantor(
+                    cfg.google_spreadsheet_id
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._logger.warning(f"Backfill Sheet1 -> Papan Kerja dilewati: {exc}")
             return runner.process_pending_rows(
                 cfg.google_spreadsheet_id,
                 drive_folder_id=cfg.google_drive_folder_id,

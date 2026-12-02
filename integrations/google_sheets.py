@@ -520,7 +520,8 @@ class GoogleSheetsClient:
                 .execute()
             )
             head_rows = head_resp.get("values") or []
-            needs_header = not head_rows or all(not str(c).strip() for c in head_rows[0])
+            norm_head = [str(c).strip().lower() for c in head_rows[0]] if head_rows else []
+            needs_header = not head_rows or all(not c for c in norm_head) or ("status" not in norm_head)
             if needs_header:
                 service.spreadsheets().values().update(
                     spreadsheetId=clean_id,
@@ -778,6 +779,54 @@ class GoogleSheetsClient:
             f"{len(to_append)} produk ditambahkan otomatis ke tab '{KANTOR_WORKSHEET_NAME}'."
         )
         return len(to_append)
+
+    def sync_collector_sheet_to_kantor(self, spreadsheet_id: str) -> int:
+        """Backfill any products from the primary Collector tab into `Papan Kerja` (deduped)."""
+        clean_id = extract_or_validate_spreadsheet_id(spreadsheet_id)
+        info = self.test_connection(clean_id)
+        primary_tab = info.primary_sheet_name
+        if primary_tab.strip().lower() == KANTOR_WORKSHEET_NAME.lower():
+            return 0
+        quoted_primary = _quote_sheet_title(primary_tab)
+        service = self._get_service()
+        try:
+            resp = (
+                service.spreadsheets()
+                .values()
+                .get(spreadsheetId=clean_id, range=f"{quoted_primary}!A1:F")
+                .execute()
+            )
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise SheetsWriteError(
+                f"Gagal membaca tab '{primary_tab}' untuk sinkronisasi ke '{KANTOR_WORKSHEET_NAME}': {safe_err}"
+            ) from exc
+
+        raw_rows = resp.get("values") or []
+        if len(raw_rows) < 2:
+            return 0
+
+        sheet_rows: list[SheetProductRow] = []
+        for r in raw_rows[1:]:
+            kw = str(r[0]).strip() if len(r) > 0 else ""
+            title = str(r[1]).strip() if len(r) > 1 else ""
+            aff = str(r[2]).strip() if len(r) > 2 else ""
+            shot = str(r[3]).strip() if len(r) > 3 else ""
+            ts = str(r[4]).strip() if len(r) > 4 else ""
+            st = str(r[5]).strip() if len(r) > 5 else ""
+            if not title:
+                continue
+            sheet_rows.append(
+                SheetProductRow(
+                    keyword=kw,
+                    product_title=title,
+                    affiliate_link=aff,
+                    screenshot_link=shot,
+                    collected_timestamp=ts,
+                    status=st,
+                )
+            )
+        return self.queue_products_to_kantor(clean_id, sheet_rows)
 
     def update_kantor_cells(
         self,

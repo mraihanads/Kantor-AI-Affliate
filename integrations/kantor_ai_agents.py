@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import queue
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -301,6 +303,7 @@ class KantorAiAgentRunner:
         self.drive_client = drive_client
         self.gemini_client = gemini_client
         self.logger = logger or logging.getLogger(__name__)
+        self._io_lock = threading.Lock()
 
     @staticmethod
     def _build_header_map(header_row: list[str]) -> dict[str, int]:
@@ -334,7 +337,8 @@ class KantorAiAgentRunner:
         if not foto_url:
             raise GoogleIntegrationError("Kolom Foto Produk kosong.")
 
-        mime_type, img_bytes = self.drive_client.download_image_bytes(foto_url)
+        with self._io_lock:
+            mime_type, img_bytes = self.drive_client.download_image_bytes(foto_url)
         b64_data = base64.b64encode(img_bytes).decode("ascii")
         produk = self._cell(row_vals, col_map, "produk") or "(tidak ada)"
         keyword = self._cell(row_vals, col_map, "keyword")
@@ -388,9 +392,10 @@ class KantorAiAgentRunner:
         _maybe_set("keunggulan", keunggulan_str)
         _maybe_set("target pembeli", target_str)
 
-        self.sheets_client.update_kantor_cells(
-            spreadsheet_id, row_num, updates, col_map
-        )
+        with self._io_lock:
+            self.sheets_client.update_kantor_cells(
+                spreadsheet_id, row_num, updates, col_map
+            )
         for k, v in updates.items():
             idx = col_map.get(k.lower())
             if idx is not None:
@@ -448,7 +453,8 @@ class KantorAiAgentRunner:
         foto_url = self._cell(row_vals, col_map, "foto produk")
         if foto_url:
             try:
-                ref_mime, ref_bytes = self.drive_client.download_image_bytes(foto_url)
+                with self._io_lock:
+                    ref_mime, ref_bytes = self.drive_client.download_image_bytes(foto_url)
                 parts.append(
                     {
                         "inlineData": {
@@ -503,15 +509,16 @@ class KantorAiAgentRunner:
                 gen_mime, gen_bytes = img_out
                 ext = "jpg" if "jpeg" in gen_mime else "png"
                 try:
-                    sb_folder = self.drive_client.ensure_subfolder(
-                        drive_folder_id, "Storyboard"
-                    )
-                    up_res = self.drive_client.upload_image_bytes(
-                        image_bytes=gen_bytes,
-                        file_name=f"{row_id}_storyboard.{ext}",
-                        folder_id=sb_folder.folder_id,
-                        mime_type=gen_mime,
-                    )
+                    with self._io_lock:
+                        sb_folder = self.drive_client.ensure_subfolder(
+                            drive_folder_id, "Storyboard"
+                        )
+                        up_res = self.drive_client.upload_image_bytes(
+                            image_bytes=gen_bytes,
+                            file_name=f"{row_id}_storyboard.{ext}",
+                            folder_id=sb_folder.folder_id,
+                            mime_type=gen_mime,
+                        )
                     storyboard_link = up_res.web_view_link
                 except Exception as exc:  # noqa: BLE001
                     self.logger.warning(
@@ -527,20 +534,22 @@ class KantorAiAgentRunner:
         }
         if storyboard_link:
             updates["storyboard"] = storyboard_link
-        self.sheets_client.update_kantor_cells(
-            spreadsheet_id, row_num, updates, col_map
-        )
+        with self._io_lock:
+            self.sheets_client.update_kantor_cells(
+                spreadsheet_id, row_num, updates, col_map
+            )
 
     def process_pending_rows(
         self,
         spreadsheet_id: str,
         *,
         drive_folder_id: str = "",
-        max_calls: int = 8,
+        max_calls: int = 100,
         delay_seconds: float = 1.5,
         on_progress: Callable[[str], None] | None = None,
+        on_agent_status: Callable[[str, str], None] | None = None,
     ) -> KantorAgentRunSummary:
-        """Process `Papan Kerja` rows in status `Riset` that have no `Script` yet."""
+        """Process all `Papan Kerja` rows in status `Riset` using a concurrent Raka -> Sasa pipeline."""
         summary = KantorAgentRunSummary()
         self.sheets_client.ensure_kantor_worksheet(spreadsheet_id)
         rows = self.sheets_client.read_kantor_rows(spreadsheet_id)
@@ -548,8 +557,7 @@ class KantorAiAgentRunner:
             return summary
 
         col_map = self._build_header_map(rows[0])
-        calls_used = 0
-
+        pending_items: list[tuple[int, list[str], str, bool]] = []
         for idx, raw_row in enumerate(rows[1:], start=2):
             row_vals = list(raw_row)
             status = self._cell(row_vals, col_map, "status").lower()
@@ -557,49 +565,96 @@ class KantorAiAgentRunner:
                 continue
             if self._cell(row_vals, col_map, "script"):
                 continue
-
             summary.total_riset_pending += 1
             foto_url = self._cell(row_vals, col_map, "foto produk")
             needs_raka = not self._cell(row_vals, col_map, "keunggulan") and bool(foto_url)
-
-            if calls_used >= max_calls:
-                summary.skipped_or_remaining += 1
-                continue
-
             row_id = self._cell(row_vals, col_map, "id") or f"baris {idx}"
-            try:
+            pending_items.append((idx, row_vals, row_id, needs_raka))
+
+        if not pending_items:
+            return summary
+
+        summary_lock = threading.Lock()
+        calls_state = {"used": 0}
+        sasa_queue: queue.Queue[tuple[int, list[str], str, dict[str, str]] | None] = queue.Queue()
+
+        def _emit_agent(agent: str, msg: str) -> None:
+            if on_agent_status is not None:
+                on_agent_status(agent, msg)
+            if msg and on_progress is not None:
+                on_progress(msg)
+
+        def _sasa_worker() -> None:
+            sasa_idx = 0
+            while True:
+                item = sasa_queue.get()
+                if item is None:
+                    _emit_agent("sasa", "")
+                    sasa_queue.task_done()
+                    break
+                row_num, row_vals, row_id, raka_ctx = item
+                try:
+                    with summary_lock:
+                        if calls_state["used"] >= max_calls:
+                            summary.skipped_or_remaining += 1
+                            continue
+                        calls_state["used"] += 1
+                    if sasa_idx > 0 and delay_seconds > 0:
+                        time.sleep(delay_seconds)
+                    sasa_idx += 1
+                    _emit_agent("sasa", f"Sasa menulis script & storyboard {row_id}...")
+                    self._run_sasa_for_row(
+                        spreadsheet_id,
+                        row_num,
+                        row_vals,
+                        col_map,
+                        raka_context=raka_ctx,
+                        drive_folder_id=drive_folder_id,
+                        on_progress=lambda m: _emit_agent("sasa", m),
+                    )
+                    with summary_lock:
+                        summary.sasa_completed += 1
+                except Exception as exc:  # noqa: BLE001
+                    safe_err = sanitize_gemini_error(exc)
+                    with summary_lock:
+                        summary.errors.append(f"{row_id}: {safe_err}")
+                    self.logger.error(f"Agent Sasa gagal pada {row_id}: {safe_err}")
+                finally:
+                    sasa_queue.task_done()
+
+        sasa_thread = threading.Thread(target=_sasa_worker, name="kantor-sasa-worker", daemon=True)
+        sasa_thread.start()
+
+        raka_idx = 0
+        try:
+            for row_num, row_vals, row_id, needs_raka in pending_items:
                 raka_ctx: dict[str, str] = {}
                 if needs_raka:
-                    if on_progress:
-                        on_progress(f"Raka menganalisis foto {row_id}...")
-                    if calls_used > 0 and delay_seconds > 0:
+                    with summary_lock:
+                        if calls_state["used"] >= max_calls:
+                            summary.skipped_or_remaining += 1
+                            continue
+                        calls_state["used"] += 1
+                    if raka_idx > 0 and delay_seconds > 0:
                         time.sleep(delay_seconds)
-                    raka_ctx = self._run_raka_for_row(spreadsheet_id, idx, row_vals, col_map)
-                    calls_used += 1
-                    summary.raka_completed += 1
-
-                if calls_used >= max_calls:
-                    summary.skipped_or_remaining += 1
-                    continue
-
-                if on_progress:
-                    on_progress(f"Sasa menulis script & storyboard {row_id}...")
-                if calls_used > 0 and delay_seconds > 0:
-                    time.sleep(delay_seconds)
-                self._run_sasa_for_row(
-                    spreadsheet_id,
-                    idx,
-                    row_vals,
-                    col_map,
-                    raka_context=raka_ctx,
-                    drive_folder_id=drive_folder_id,
-                    on_progress=on_progress,
-                )
-                calls_used += 1
-                summary.sasa_completed += 1
-            except Exception as exc:  # noqa: BLE001
-                safe_err = sanitize_gemini_error(exc)
-                summary.errors.append(f"{row_id}: {safe_err}")
-                self.logger.error(f"Agent Kantor AI gagal pada {row_id}: {safe_err}")
+                    raka_idx += 1
+                    _emit_agent("raka", f"Raka menganalisis foto {row_id}...")
+                    try:
+                        raka_ctx = self._run_raka_for_row(
+                            spreadsheet_id, row_num, row_vals, col_map
+                        )
+                        with summary_lock:
+                            summary.raka_completed += 1
+                    except Exception as exc:  # noqa: BLE001
+                        safe_err = sanitize_gemini_error(exc)
+                        with summary_lock:
+                            summary.errors.append(f"{row_id} (Raka): {safe_err}")
+                        self.logger.error(f"Agent Raka gagal pada {row_id}: {safe_err}")
+                        continue
+                sasa_queue.put((row_num, row_vals, row_id, raka_ctx))
+        finally:
+            _emit_agent("raka", "")
+            sasa_queue.put(None)
+            sasa_thread.join()
 
         return summary

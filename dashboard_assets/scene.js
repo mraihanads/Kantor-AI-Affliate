@@ -153,7 +153,7 @@ window.KantorScene = {
       hemi.intensity = open ? 0.55 : 0.3; sun.intensity = open ? 0.75 : 0.35; winM.emissiveIntensity = open ? 0.25 : 0;
       working = K.phaseNow();
       ORDER.forEach(id => {
-        const P = people[id], ok = K.ready(id) && open, on = working && working.who === id;
+        const P = people[id], ok = K.ready(id) && open, on = working && (working.agents ? !!working.agents[id] : working.who === id);
         const it = ITEMS[id], [d, n] = K.setupProgress(id);
         P.p.g.visible = K.ready(id);
         P.scr.emissiveIntensity = on ? 1.1 : (ok ? 0.35 : 0);
@@ -165,7 +165,7 @@ window.KantorScene = {
         t.appendChild(document.createTextNode(it.name));
         const sp = document.createElement('span'); sp.textContent = ok ? it.job : (K.ready(id) ? 'menunggu kantor buka' : 'belum aktif ' + d + '/' + n); t.appendChild(sp);
         bubs[id].style.display = on ? '' : 'none';
-        if (on) bubs[id].textContent = working.bub;
+        if (on) bubs[id].textContent = (working.agents && working.agents[id]) || working.bub;
       });
       faceM.map.dispose(); faceM.map = boardTex(); faceM.needsUpdate = true;
     }
@@ -207,7 +207,7 @@ window.KantorScene = {
     function tick() {
       const t = clock.getElapsedTime();
       ORDER.forEach(id => {
-        const P = people[id].p, on = working && working.who === id, ph = people[id].phase;
+        const P = people[id].p, on = working && (working.agents ? !!working.agents[id] : working.who === id), ph = people[id].phase;
         if (!reduced && P.g.visible) {
           P.arms[0].rotation.x = 0.35 + (on ? Math.sin(t * 14 + ph) * 0.12 : 0);
           P.arms[1].rotation.x = 0.35 + (on ? Math.sin(t * 14 + ph + 1.5) * 0.12 : 0);

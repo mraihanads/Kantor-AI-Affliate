@@ -36,20 +36,34 @@ class KantorAiService:
             "active": False,
             "agent": "idle",
             "task": "",
+            "agents": {},
             "updatedAt": 0.0,
         }
 
     def get_live_status(self) -> dict[str, Any]:
         """Return thread-safe snapshot of current agent activity for the 3D Dashboard."""
         with self._status_lock:
-            return dict(self._live_status)
+            snap = dict(self._live_status)
+            snap["agents"] = dict(self._live_status.get("agents") or {})
+            return snap
 
     def _set_live_status(self, *, active: bool, agent: str, task: str) -> None:
         with self._status_lock:
+            agents = dict(self._live_status.get("agents") or {})
+            if not active:
+                agents.clear()
+            elif agent and agent != "idle":
+                if task:
+                    agents[agent] = task
+                else:
+                    agents.pop(agent, None)
+            primary_agent = next(iter(agents), "idle") if agents else (agent if active else "idle")
+            primary_task = " · ".join(agents.values()) if agents else (task if active else "")
             self._live_status = {
-                "active": active,
-                "agent": agent,
-                "task": task,
+                "active": bool(agents) or active,
+                "agent": primary_agent,
+                "task": primary_task,
+                "agents": agents,
                 "updatedAt": time.time(),
             }
 
@@ -71,7 +85,7 @@ class KantorAiService:
     def run_agents(
         self,
         *,
-        max_calls: int = 8,
+        max_calls: int = 100,
         delay_seconds: float = 1.5,
         on_progress: Callable[[str], None] | None = None,
     ) -> KantorAgentRunSummary:
@@ -98,10 +112,10 @@ class KantorAiService:
             logger=self._logger,
         )
 
+        def _handle_agent_status(agent_name: str, msg: str) -> None:
+            self._set_live_status(active=True, agent=agent_name, task=msg)
+
         def _handle_progress(msg: str) -> None:
-            lowered = msg.lower()
-            agent = "sasa" if "sasa" in lowered else ("raka" if "raka" in lowered else "raka")
-            self._set_live_status(active=True, agent=agent, task=msg)
             if on_progress is not None:
                 on_progress(msg)
 
@@ -119,6 +133,7 @@ class KantorAiService:
                 max_calls=max_calls,
                 delay_seconds=delay_seconds,
                 on_progress=_handle_progress,
+                on_agent_status=_handle_agent_status,
             )
         finally:
             self._set_live_status(active=False, agent="idle", task="")

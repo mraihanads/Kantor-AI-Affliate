@@ -38,6 +38,7 @@ class _AgentWorker(QObject):
 
     def run(self) -> None:
         try:
+            self._service.ensure_workspace()
             summary = self._service.run_agents(on_progress=self.progress.emit)
             self.finished.emit(summary)
         except Exception as exc:  # noqa: BLE001
@@ -124,17 +125,12 @@ class KantorAiPage(QWidget):
         setup_layout.addLayout(key_row)
 
         ws_btn_row = QHBoxLayout()
-        self.ensure_ws_btn = QPushButton("Siapkan / Cek Tab Papan Kerja")
-        self.ensure_ws_btn.setProperty("variant", "secondary")
-        self.ensure_ws_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.ensure_ws_btn.clicked.connect(self._on_ensure_workspace)
         self.goto_google_btn = QPushButton("Pengaturan Akun Google ↗")
         self.goto_google_btn.setProperty("variant", "ghost")
         self.goto_google_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.goto_google_btn.clicked.connect(
             lambda: self.navigate_requested.emit("google")
         )
-        ws_btn_row.addWidget(self.ensure_ws_btn)
         ws_btn_row.addWidget(self.goto_google_btn)
         ws_btn_row.addStretch(1)
         setup_layout.addLayout(ws_btn_row)
@@ -158,7 +154,7 @@ class KantorAiPage(QWidget):
         agent_desc.setWordWrap(True)
 
         agent_btn_row = QHBoxLayout()
-        self.run_agents_btn = QPushButton("🤖 Jalankan Raka & Sasa")
+        self.run_agents_btn = QPushButton("▶  Start AI (Raka & Sasa)")
         self.run_agents_btn.setProperty("variant", "primary")
         self.run_agents_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.run_agents_btn.clicked.connect(self._on_run_agents)
@@ -245,6 +241,16 @@ class KantorAiPage(QWidget):
             self.refresh_state()
         except Exception as exc:  # noqa: BLE001
             self._append_log(f"Gagal menyiapkan workspace: {sanitize_gemini_error(exc)}")
+
+    def start_agents_if_idle(self) -> bool:
+        """Auto-start Raka & Sasa if Google + Gemini API key are ready and no run is active."""
+        if self._worker_thread is not None and self._worker_thread.isRunning():
+            return False
+        ready, _ = self._google_service.is_ready_for_sync()
+        if not ready or not self._config_service.get_config().gemini_api_key:
+            return False
+        self._on_run_agents()
+        return True
 
     def _on_run_agents(self) -> None:
         if self._worker_thread is not None and self._worker_thread.isRunning():

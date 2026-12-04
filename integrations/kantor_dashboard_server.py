@@ -141,7 +141,10 @@ class KantorDashboardServer:
                     self.end_headers()
                     self.wfile.write(data)
 
-            self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+            try:
+                self._server = ThreadingHTTPServer(("127.0.0.1", 57675), _Handler)
+            except OSError:
+                self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
             self._thread = threading.Thread(
                 target=self._server.serve_forever,
                 name="kantor-dashboard-http",

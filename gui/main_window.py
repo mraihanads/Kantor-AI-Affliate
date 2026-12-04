@@ -413,6 +413,7 @@ class MainWindow(QMainWindow):
         self.history_page.refresh_history()
         self.google_page.refresh_status()
         self.refresh_header_statuses()
+        self.kantor_ai_page.start_agents_if_idle()
 
     def _on_session_changed(self) -> None:
         self.dashboard_page.refresh_dashboard()

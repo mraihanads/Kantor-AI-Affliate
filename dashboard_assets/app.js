@@ -41,8 +41,9 @@
   S = S || {};
   S.setup = S.setup || {}; S.counts = S.counts || [0, 0, 0, 0]; S.log = S.log || [];
   S.sheet = S.sheet || { url: '', cache: null };
+  const isEmbedded = CFG.sheetCsvUrl === '/api/kantor-data.csv';
   if (!S.sheet.url && !S.sheet.cache && CFG.sheetCsvUrl) S.sheet.url = String(CFG.sheetCsvUrl).trim();
-  ORDER.forEach(id => { const a = S.setup[id] || []; S.setup[id] = ITEMS[id].setup.map((_, i) => !!a[i]); });
+  ORDER.forEach(id => { const a = S.setup[id] || []; S.setup[id] = ITEMS[id].setup.map((_, i) => (isEmbedded ? true : !!a[i])); });
 
   let saveMsg = '';
   function save() {
@@ -112,15 +113,17 @@
   });
 
   // ---------- jam & banner ----------
-  let liveStatus = { active: false, agent: 'idle', task: '' };
+  let liveStatus = { active: false, agent: 'idle', task: '', agents: {} };
   function phaseNow() {
     const n = new Date(), m = n.getHours() * 60 + n.getMinutes();
     $('clock').textContent = pad(n.getHours()) + '.' + pad(n.getMinutes());
     $('date').textContent = n.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short' });
-    if (liveStatus.active && liveStatus.agent && ITEMS[liveStatus.agent]) {
-      const lbl = liveStatus.task || (ITEMS[liveStatus.agent].name + ' sedang bekerja');
+    const activeAgents = liveStatus.agents || {};
+    const hasAgents = Object.keys(activeAgents).length > 0;
+    if (liveStatus.active && (hasAgents || (liveStatus.agent && ITEMS[liveStatus.agent]))) {
+      const lbl = liveStatus.task || (ITEMS[liveStatus.agent] ? ITEMS[liveStatus.agent].name + ' sedang bekerja' : 'Agent sedang bekerja');
       $('banner').textContent = lbl; $('banner').className = 'banner';
-      return { who: liveStatus.agent, bub: lbl, banner: lbl };
+      return { who: liveStatus.agent, bub: lbl, banner: lbl, agents: hasAgents ? activeAgents : { [liveStatus.agent]: lbl } };
     }
     const s = SCHED.find(x => m >= x.from && m < x.to);
     let t, on = false;
@@ -139,9 +142,11 @@
       const r = await fetch('/api/agent-status.json', { cache: 'no-store' });
       if (!r.ok) return;
       const next = await r.json();
-      const changed = (!!next.active !== !!liveStatus.active) || (next.agent !== liveStatus.agent) || (next.task !== liveStatus.task);
+      const nextAgentsJson = JSON.stringify(next.agents || {});
+      const prevAgentsJson = JSON.stringify(liveStatus.agents || {});
+      const changed = (!!next.active !== !!liveStatus.active) || (next.agent !== liveStatus.agent) || (next.task !== liveStatus.task) || (nextAgentsJson !== prevAgentsJson);
       const justFinished = liveStatus.active && !next.active;
-      liveStatus = { active: !!next.active, agent: next.agent || 'idle', task: next.task || '' };
+      liveStatus = { active: !!next.active, agent: next.agent || 'idle', task: next.task || '', agents: next.agents || {} };
       if (changed) {
         if (scene) scene.refresh(); else phaseNow();
       }

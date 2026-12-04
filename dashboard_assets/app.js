@@ -112,10 +112,10 @@
     if (document.visibilityState === 'visible' && S.sheet.url && (!c || Date.now() - c.at > REFRESH_MS)) loadSheet();
   });
 
-  // ---------- jam & banner ----------
+  // ---------- jam & status (tanpa jadwal statis) ----------
   let liveStatus = { active: false, agent: 'idle', task: '', agents: {} };
   function phaseNow() {
-    const n = new Date(), m = n.getHours() * 60 + n.getMinutes();
+    const n = new Date();
     $('clock').textContent = pad(n.getHours()) + '.' + pad(n.getMinutes());
     $('date').textContent = n.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short' });
     const activeAgents = liveStatus.agents || {};
@@ -125,14 +125,11 @@
       $('banner').textContent = lbl; $('banner').className = 'banner';
       return { who: liveStatus.agent, bub: lbl, banner: lbl, agents: hasAgents ? activeAgents : { [liveStatus.agent]: lbl } };
     }
-    const s = SCHED.find(x => m >= x.from && m < x.to);
-    let t, on = false;
-    if (!ready('boss')) t = 'Kantor belum buka · selesaikan setup Manajer';
-    else if (!s) t = m < 420 ? 'Kantor buka pukul 07.00' : (m >= 1320 ? 'Jam kerja selesai' : 'Jeda · belum ada jadwal');
-    else if (!ready(s.who)) t = s.banner + ' · ' + ITEMS[s.who].name + ' belum aktif';
-    else { t = s.banner; on = true; }
-    $('banner').textContent = t; $('banner').className = 'banner' + (on ? '' : ' off');
-    return on ? s : null;
+    const d = sheetData();
+    const risetPending = d ? d.perStatus[0] : 0;
+    const t = risetPending > 0 ? ('Siap bekerja · ' + risetPending + ' antrean Riset') : 'Standby · Semua tugas selesai';
+    $('banner').textContent = t; $('banner').className = 'banner off';
+    return null;
   }
 
   let livePollTicks = 0;
@@ -187,15 +184,15 @@
   });
   {
     const b = document.createElement('button'); b.type = 'button'; b.dataset.id = ''; b.setAttribute('aria-pressed', 'false');
-    b.innerHTML = '<span class="dot" style="background:var(--ink)"></span><span>Ringkasan<small>Setup & sumber data</small></span>';
+    b.innerHTML = '<span class="dot" style="background:var(--ink)"></span><span>Ringkasan<small>Kontrol & status</small></span>';
     btns.insertBefore(b, btns.firstChild);
   }
   function refreshBtns() {
+    const activeAgents = liveStatus.agents || {};
     btns.querySelectorAll('button').forEach(b => {
       const id = b.dataset.id;
       if (!id) { b.setAttribute('aria-pressed', String(!sel)); return; }
-      const [d, n] = setupProgress(id);
-      b.querySelector('small').textContent = ITEMS[id].job + ' · ' + (d === n ? 'aktif' : 'setup ' + d + '/' + n);
+      b.querySelector('small').textContent = ITEMS[id].job + ' · ' + (activeAgents[id] ? 'bekerja' : 'aktif');
       b.setAttribute('aria-pressed', String(id === sel));
     });
   }
@@ -239,42 +236,57 @@
 
   function showPanel(id) {
     sel = id;
-    const live = mode() === 'sheets';
+    const d = sheetData();
+    const activeAgents = liveStatus.agents || {};
     if (!id) {
-      const d = doneCount();
-      panel.innerHTML = '<span class="chip">Ringkasan</span><h2>' + (d === TOTAL ? 'Kantor sudah lengkap' : 'Kantor belum bekerja penuh') + '</h2>' +
-        '<p>' + (d === 0 ? 'Belum ada agent yang aktif. Mulai dari setup Manajer (kamu), lalu Raka, Sasa, Vino, dan Putri.' : 'Setup ' + d + ' dari ' + TOTAL + ' langkah selesai. Pilih agent untuk melanjutkan.') + '</p>' +
-        '<div class="prog"><i style="width:' + Math.round(d / TOTAL * 100) + '%"></i></div>' +
-        '<dl>' + ORDER.map(k => { const [dd, n] = setupProgress(k); return '<div><dt>' + ITEMS[k].name + ' · ' + ITEMS[k].job + '</dt><dd>' + (dd === n ? 'Aktif' : 'Setup ' + dd + '/' + n) + '</dd></div>'; }).join('') + '</dl>' +
-        sourceHtml() + '<p class="save" id="save">' + esc(saveMsg) + '</p>';
-      bindSource(); refreshBtns(); return;
+      const perSt = d ? d.perStatus : [0, 0, 0, 0, 0];
+      const risetCount = perSt[0] || 0;
+      const isBusy = !!liveStatus.active;
+      let h = '<span class="chip">Ringkasan</span><h2>' + (isBusy ? 'AI Sedang Bekerja' : 'Kantor AI Siap') + '</h2>' +
+        '<p>' + (isBusy ? esc(liveStatus.task || 'Memproses antrean...') : (risetCount > 0 ? risetCount + ' produk menunggu diproses oleh Raka & Sasa.' : 'Semua antrean Riset sudah selesai diproses.')) + '</p>';
+      h += '<div class="src" style="margin-top:10px;padding-top:10px"><div class="row">' +
+        '<button type="button" id="startAiBtn"' + (isBusy ? ' disabled' : '') + ' style="background:var(--or);color:#fff;border-color:var(--or)">' + (isBusy ? '⏳ Sedang Proses...' : '▶ Start AI (Raka & Sasa)') + '</button>' +
+        '<button type="button" id="reload"' + (sheet.status === 'loading' ? ' disabled' : '') + '>↻ Muat ulang</button></div>';
+      if (sheet.status === 'error') h += '<p class="err">' + esc(sheet.err) + '</p>';
+      h += '<dl style="margin-top:12px">' +
+        '<div><dt>Status Papan Kerja</dt><dd>' + SH.STATUS.map((s, i) => s + ' <b>' + (perSt[i] || 0) + '</b>').join(' · ') + '</dd></div>' +
+        '<div><dt>Aktivitas Agent</dt><dd>' + ORDER.map(k => ITEMS[k].name + ': ' + (activeAgents[k] ? '<b>Bekerja</b>' : 'Standby')).join(' · ') + '</dd></div>' +
+        '</dl></div>';
+      panel.innerHTML = h;
+      const rBtn = $('reload'); if (rBtn) rBtn.addEventListener('click', loadSheet);
+      const sBtn = $('startAiBtn');
+      if (sBtn) sBtn.addEventListener('click', async () => {
+        sBtn.disabled = true; sBtn.textContent = '⏳ Memulai...';
+        try { await fetch('/api/start-ai', { method: 'POST' }); setTimeout(pollLiveStatus, 300); } catch (_) { }
+      });
+      refreshBtns(); return;
     }
-    const it = ITEMS[id], ok = ready(id), bossOk = ready('boss');
-    let h = '<span class="chip"><span class="dot" style="background:' + it.color + '"></span>' + it.name + ' <span class="state' + (ok ? ' ok' : '') + '">' + (ok ? 'Aktif' : 'Belum aktif') + '</span></span><h2>' + it.job + '</h2><p>' + it.role + '</p>';
-    h += '<h4>Setup</h4>' + it.setup.map((s, i) => '<label class="check' + (S.setup[id][i] ? ' done' : '') + '"><input type="checkbox" data-i="' + i + '"' + (S.setup[id][i] ? ' checked' : '') + '><span>' + s + '</span></label>').join('');
+
+    const it = ITEMS[id];
+    const agentTask = activeAgents[id] || '';
+    const isWorking = !!agentTask;
+    let h = '<span class="chip"><span class="dot" style="background:' + it.color + '"></span>' + it.name +
+      ' <span class="state ok">' + (isWorking ? 'Bekerja' : 'Aktif') + '</span></span>' +
+      '<h2>' + it.job + '</h2><p>' + (isWorking ? '<b>Sedang mengerjakan:</b> ' + esc(agentTask) : it.role) + '</p>';
+
     if (it.rec) {
       const c = counts()[it.rec[0]];
-      if (live) {
-        h += '<h4>Hasil dari Google Sheets</h4><div class="rec"><b>' + c + '</b><span>' + it.rec[1] + '</span></div>' +
-          '<p style="font-size:14px;color:var(--muted);margin-top:6px">Dihitung dari kolom Status. Tambah atau ubah barisnya di Sheets.</p>';
+      h += '<h4>Hasil di Papan Kerja</h4><div class="rec"><b>' + c + '</b><span>' + it.rec[1] + '</span></div>';
+    }
+
+    if (d && d.items.length) {
+      const stageMap = { raka: [0], sasa: [1], vino: [2, 3], putri: [4], boss: [0, 1, 2, 3, 4] };
+      const levels = stageMap[id] || [0, 1, 2, 3, 4];
+      const matched = d.items.filter(x => levels.includes(x.level)).slice(-5).reverse();
+      h += '<h4>Antrean / Hasil Terbaru</h4>';
+      if (matched.length) {
+        h += '<dl>' + matched.map(x => '<div><dt>' + esc(x.id || ('baris ' + x.row)) + ' · ' + esc(x.status) + '</dt><dd>' + esc(x.produk || '(tanpa nama)') + '</dd></div>').join('') + '</dl>';
       } else {
-        const can = ok && bossOk;
-        h += '<h4>Catat hasil nyata</h4>' + (can ? '' : '<p style="font-size:14px;color:var(--muted)">Bisa dicatat setelah setup ' + (bossOk ? it.name : 'Manajer dan ' + it.name) + ' selesai.</p>') +
-          '<div class="rec"><b>' + c + '</b><span>' + it.rec[1] + '</span><button type="button" data-d="1"' + (can ? '' : ' disabled') + '>+1</button><button type="button" data-d="-1"' + (can && c > 0 ? '' : ' disabled') + ' aria-label="Kurangi satu">−1</button></div>';
+        h += '<p class="note" style="color:var(--muted);font-size:13px">Belum ada produk di tahap ini.</p>';
       }
     }
-    h += '<dl style="margin-top:14px">' + it.rows.map(r => '<div><dt>' + r[0] + '</dt><dd>' + r[1] + '</dd></div>').join('') + '</dl><p class="save" id="save">' + esc(saveMsg) + '</p>';
-    panel.innerHTML = h; refreshBtns();
-    panel.querySelectorAll('input[type=checkbox]').forEach(cb => cb.addEventListener('change', () => {
-      const i = +cb.dataset.i, was = ready(id); S.setup[id][i] = cb.checked;
-      addLog(it.name + (cb.checked ? ': ✓ ' : ': batal ✓ ') + it.setup[i]);
-      if (!was && ready(id)) addLog(it.name + ' mulai bekerja');
-      changed();
-    }));
-    panel.querySelectorAll('[data-d]').forEach(b => b.addEventListener('click', () => {
-      const d = +b.dataset.d, k = it.rec[0]; S.counts[k] = Math.max(0, S.counts[k] + d);
-      addLog(it.name + (d > 0 ? ' +1 ' : ' −1 ') + it.rec[1]); changed();
-    }));
+    panel.innerHTML = h;
+    refreshBtns();
   }
 
   let scene = null;
@@ -299,7 +311,7 @@
   const fsBtn = $('fs');
   if (!document.documentElement.requestFullscreen) fsBtn.hidden = true;
   fsBtn.addEventListener('click', () => {
-    if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {});
+    if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => { });
   });
   document.addEventListener('fullscreenchange', () => { fsBtn.setAttribute('aria-label', document.fullscreenElement ? 'Keluar layar penuh' : 'Layar penuh'); });
 

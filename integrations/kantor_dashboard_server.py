@@ -28,11 +28,13 @@ class KantorDashboardServer:
         self,
         csv_provider: Callable[[], str],
         status_provider: Callable[[], dict[str, Any]] | None = None,
+        start_ai_handler: Callable[[], bool] | None = None,
         assets_dir: Path | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self._csv_provider = csv_provider
         self._status_provider = status_provider
+        self._start_ai_handler = start_ai_handler
         self._assets_dir = (assets_dir or resolve_dashboard_assets_dir()).resolve()
         self._logger = logger or logging.getLogger(__name__)
         self._server: ThreadingHTTPServer | None = None
@@ -60,11 +62,31 @@ class KantorDashboardServer:
             assets_dir = self._assets_dir
             csv_provider = self._csv_provider
             status_provider = self._status_provider
+            start_ai_handler = self._start_ai_handler
             logger = self._logger
 
             class _Handler(BaseHTTPRequestHandler):
                 def log_message(self, format: str, *args: object) -> None:  # noqa: A002
                     return
+
+                def do_POST(self) -> None:  # noqa: N802
+                    path_only = self.path.split("?", 1)[0]
+                    if path_only == "/api/start-ai":
+                        started = False
+                        if start_ai_handler is not None:
+                            try:
+                                started = bool(start_ai_handler())
+                            except Exception:
+                                started = False
+                        body = json.dumps({"started": started}).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    self.send_error(404)
 
                 def do_GET(self) -> None:  # noqa: N802
                     path_only = self.path.split("?", 1)[0]
@@ -141,10 +163,7 @@ class KantorDashboardServer:
                     self.end_headers()
                     self.wfile.write(data)
 
-            try:
-                self._server = ThreadingHTTPServer(("127.0.0.1", 57675), _Handler)
-            except OSError:
-                self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+            self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
             self._thread = threading.Thread(
                 target=self._server.serve_forever,
                 name="kantor-dashboard-http",

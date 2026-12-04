@@ -49,6 +49,7 @@ class KantorAiPage(QWidget):
     """Unified Kantor AI automation & 3D Dashboard page."""
 
     navigate_requested = Signal(str)
+    _start_ai_from_web = Signal()
 
     def __init__(
         self,
@@ -65,9 +66,11 @@ class KantorAiPage(QWidget):
         self._theme_mode: ThemeMode = theme_mode
         self._worker_thread: QThread | None = None
         self._worker: _AgentWorker | None = None
+        self._start_ai_from_web.connect(self._on_web_start_ai)
         self._dashboard_server = KantorDashboardServer(
             csv_provider=self._kantor_service.fetch_papan_kerja_csv,
             status_provider=self._kantor_service.get_live_status,
+            start_ai_handler=self._trigger_start_from_web,
         )
 
         self._build_ui()
@@ -241,6 +244,18 @@ class KantorAiPage(QWidget):
             self.refresh_state()
         except Exception as exc:  # noqa: BLE001
             self._append_log(f"Gagal menyiapkan workspace: {sanitize_gemini_error(exc)}")
+
+    def _trigger_start_from_web(self) -> bool:
+        if self._worker_thread is not None and self._worker_thread.isRunning():
+            return False
+        ready, _ = self._google_service.is_ready_for_sync()
+        if not ready or not self._config_service.get_config().gemini_api_key:
+            return False
+        self._start_ai_from_web.emit()
+        return True
+
+    def _on_web_start_ai(self) -> None:
+        self.start_agents_if_idle()
 
     def start_agents_if_idle(self) -> bool:
         """Auto-start Raka & Sasa if Google + Gemini API key are ready and no run is active."""

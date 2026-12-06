@@ -51,7 +51,7 @@ class _AgentWorker(QObject):
                 try:
                     vino_box["summary"] = self._service.run_vino(
                         use_google_flow=True,
-                        fallback_to_ffmpeg=True,
+                        fallback_to_ffmpeg=False,
                         on_progress=self.progress.emit,
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -72,7 +72,7 @@ class _AgentWorker(QObject):
             # Second pass for any new `Script` rows produced by Sasa during the parallel run
             vino_second = self._service.run_vino(
                 use_google_flow=True,
-                fallback_to_ffmpeg=True,
+                fallback_to_ffmpeg=False,
                 on_progress=self.progress.emit,
             )
             vino_total = VinoRunSummary(

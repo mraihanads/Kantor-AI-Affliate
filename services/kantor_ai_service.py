@@ -188,7 +188,7 @@ class KantorAiService:
         self,
         *,
         use_google_flow: bool = True,
-        fallback_to_ffmpeg: bool = True,
+        fallback_to_ffmpeg: bool = False,
         max_videos: int = 10,
         on_progress: Callable[[str], None] | None = None,
     ) -> VinoRunSummary:

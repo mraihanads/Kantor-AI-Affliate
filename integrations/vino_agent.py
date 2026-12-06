@@ -186,7 +186,7 @@ class VinoAgentRunner:
         *,
         drive_folder_id: str = "",
         use_google_flow: bool = True,
-        fallback_to_ffmpeg: bool = True,
+        fallback_to_ffmpeg: bool = False,
         require_storyboard: bool = True,
         max_videos: int = 10,
         flow_model: str = "Veo 3.1 - Lite",

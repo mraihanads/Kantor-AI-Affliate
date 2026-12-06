@@ -649,3 +649,56 @@ class GoogleDriveClient:
             file_name=str(created.get("name") or safe_name),
             web_view_link=web_link,
         )
+
+    def upload_video_file(
+        self,
+        *,
+        local_path: Path | str,
+        file_name: str,
+        folder_id: str,
+        mime_type: str = "video/mp4",
+    ) -> DriveUploadResult:
+        """Upload a rendered MP4 video file into a Google Drive folder (e.g. `Siap Posting`)."""
+        clean_folder_id = extract_or_validate_drive_folder_id(folder_id)
+        video_path = Path(local_path).resolve()
+        if not video_path.exists() or not video_path.is_file() or video_path.stat().st_size <= 0:
+            raise DriveUploadError(f"File video tidak ditemukan atau kosong: {video_path}")
+        if video_path.suffix.lower() not in {".mp4", ".mov", ".webm"}:
+            raise DriveUploadError(f"Format video tidak didukung untuk upload Drive: {video_path.suffix}")
+        safe_name = (file_name or video_path.name).strip()
+        service = self._get_service()
+        try:
+            from googleapiclient.http import MediaFileUpload
+
+            media = MediaFileUpload(
+                str(video_path),
+                mimetype=mime_type or "video/mp4",
+                resumable=True,
+            )
+            created = (
+                service.files()
+                .create(
+                    body={"name": safe_name, "parents": [clean_folder_id]},
+                    media_body=media,
+                    fields="id, name, webViewLink",
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+        except Exception as exc:
+            safe_err = sanitize_google_error(exc)
+            raise DriveUploadError(
+                f"Gagal mengunggah video '{safe_name}' ke Google Drive: {safe_err}"
+            ) from exc
+
+        file_id = str(created.get("id") or "").strip()
+        if not file_id:
+            raise DriveUploadError("Upload video ke Google Drive gagal: file ID kosong.")
+        web_link = str(created.get("webViewLink") or "").strip() or (
+            f"https://drive.google.com/file/d/{file_id}/view"
+        )
+        return DriveUploadResult(
+            file_id=file_id,
+            file_name=str(created.get("name") or safe_name),
+            web_view_link=web_link,
+        )

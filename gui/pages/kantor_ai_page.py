@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -19,6 +22,7 @@ from PySide6.QtWidgets import (
 from gui.theme import ThemeMode, format_pill_stylesheet
 from integrations.kantor_ai_agents import KantorAgentRunSummary, sanitize_gemini_error
 from integrations.kantor_dashboard_server import KantorDashboardServer
+from integrations.vino_agent import VinoRunSummary
 from services.config_service import ConfigService
 from services.google_service import GoogleService
 from services.kantor_ai_service import KantorAiService
@@ -26,7 +30,7 @@ from utils.exceptions import InvalidInputError
 
 
 class _AgentWorker(QObject):
-    """Background worker running Raka & Sasa without blocking the Qt event loop."""
+    """Background worker running full pipeline (Raka -> Sasa -> Vino) without blocking the Qt event loop."""
 
     progress = Signal(str)
     finished = Signal(object)
@@ -37,10 +41,94 @@ class _AgentWorker(QObject):
         self._service = kantor_service
 
     def run(self) -> None:
+        import threading
+
         try:
             self._service.ensure_workspace()
-            summary = self._service.run_agents(on_progress=self.progress.emit)
+            vino_box: dict[str, Any] = {"summary": None, "error": None}
+
+            def _run_vino_parallel() -> None:
+                try:
+                    vino_box["summary"] = self._service.run_vino(
+                        use_google_flow=True,
+                        fallback_to_ffmpeg=True,
+                        on_progress=self.progress.emit,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    vino_box["error"] = exc
+
+            vino_thread = threading.Thread(
+                target=_run_vino_parallel, name="kantor-vino-parallel", daemon=True
+            )
+            vino_thread.start()
+
+            raka_sasa = self._service.run_agents(on_progress=self.progress.emit)
+            vino_thread.join()
+
+            if vino_box["error"] is not None:
+                raise vino_box["error"]
+            vino_first: VinoRunSummary = vino_box["summary"] or VinoRunSummary()
+
+            # Second pass for any new `Script` rows produced by Sasa during the parallel run
+            vino_second = self._service.run_vino(
+                use_google_flow=True,
+                fallback_to_ffmpeg=True,
+                on_progress=self.progress.emit,
+            )
+            vino_total = VinoRunSummary(
+                total_script_pending=vino_first.total_script_pending + vino_second.total_script_pending,
+                videos_completed=vino_first.videos_completed + vino_second.videos_completed,
+                flow_generated=vino_first.flow_generated + vino_second.flow_generated,
+                ffmpeg_fallback_generated=(
+                    vino_first.ffmpeg_fallback_generated + vino_second.ffmpeg_fallback_generated
+                ),
+                skipped_or_remaining=vino_second.skipped_or_remaining,
+                errors=list(vino_first.errors) + list(vino_second.errors),
+            )
+            self.finished.emit((raka_sasa, vino_total))
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(sanitize_gemini_error(exc))
+
+
+class _VinoWorker(QObject):
+    """Background worker running Agent Vino (Google Flow + FFmpeg) off the UI thread."""
+
+    progress = Signal(str)
+    finished = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, kantor_service: KantorAiService, *, use_google_flow: bool) -> None:
+        super().__init__()
+        self._service = kantor_service
+        self._use_google_flow = use_google_flow
+
+    def run(self) -> None:
+        try:
+            summary = self._service.run_vino(
+                use_google_flow=self._use_google_flow,
+                fallback_to_ffmpeg=True,
+                on_progress=self.progress.emit,
+            )
             self.finished.emit(summary)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(sanitize_gemini_error(exc))
+
+
+class _FlowLoginWorker(QObject):
+    """Background worker opening Chrome once to save Google Flow login session."""
+
+    progress = Signal(str)
+    finished = Signal(bool)
+    failed = Signal(str)
+
+    def __init__(self, kantor_service: KantorAiService) -> None:
+        super().__init__()
+        self._service = kantor_service
+
+    def run(self) -> None:
+        try:
+            ok = self._service.login_google_flow(on_progress=self.progress.emit)
+            self.finished.emit(bool(ok))
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(sanitize_gemini_error(exc))
 
@@ -66,6 +154,8 @@ class KantorAiPage(QWidget):
         self._theme_mode: ThemeMode = theme_mode
         self._worker_thread: QThread | None = None
         self._worker: _AgentWorker | None = None
+        self._vino_thread: QThread | None = None
+        self._vino_worker: QObject | None = None
         self._start_ai_from_web.connect(self._on_web_start_ai)
         self._dashboard_server = KantorDashboardServer(
             csv_provider=self._kantor_service.fetch_papan_kerja_csv,
@@ -134,30 +224,37 @@ class KantorAiPage(QWidget):
         self.goto_google_btn.clicked.connect(
             lambda: self.navigate_requested.emit("google")
         )
+        self.check_credits_btn = QPushButton("Cek Kredit Flow")
+        self.check_credits_btn.setProperty("variant", "ghost")
+        self.check_credits_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_credits_btn.clicked.connect(self._on_check_flow_credits)
+        self.flow_badge = QLabel("Flow: Memeriksa...")
         ws_btn_row.addWidget(self.goto_google_btn)
+        ws_btn_row.addWidget(self.check_credits_btn)
         ws_btn_row.addStretch(1)
+        ws_btn_row.addWidget(self.flow_badge)
         setup_layout.addLayout(ws_btn_row)
 
         root.addWidget(setup_card)
 
-        # --- Card 2: Agent Raka & Sasa ---
+        # --- Card 2: Satu Tombol Start AI (Raka -> Sasa -> Vino) ---
         agent_card = QFrame()
         agent_card.setProperty("card", True)
         agent_layout = QVBoxLayout(agent_card)
         agent_layout.setContentsMargins(22, 18, 22, 18)
         agent_layout.setSpacing(12)
 
-        agent_title = QLabel("2. Jalankan Agent AI (Raka → Sasa)")
+        agent_title = QLabel("2. Jalankan Agent AI (Raka → Sasa → Vino)")
         agent_title.setProperty("role", "sectionTitle")
         agent_desc = QLabel(
-            "Raka menganalisis foto produk di Papan Kerja (Status 'Riset'), lalu Sasa menulis Script VO, "
-            "Prompt Storyboard, Prompt Flow, dan Caption hingga Status berubah ke 'Script'."
+            "Satu klik untuk menjalankan seluruh tim AI: Raka meriset produk, Sasa menulis script & storyboard, "
+            "lalu Vino menghasilkan video MP4 (Google Flow / FFmpeg) dan mengunggahnya ke Drive 'Siap Posting'."
         )
         agent_desc.setProperty("role", "mutedText")
         agent_desc.setWordWrap(True)
 
         agent_btn_row = QHBoxLayout()
-        self.run_agents_btn = QPushButton("▶  Start AI (Raka & Sasa)")
+        self.run_agents_btn = QPushButton("▶  Start AI")
         self.run_agents_btn.setProperty("variant", "primary")
         self.run_agents_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.run_agents_btn.clicked.connect(self._on_run_agents)
@@ -166,8 +263,8 @@ class KantorAiPage(QWidget):
 
         self.log_output = QTextEdit()
         self.log_output.setReadOnly(True)
-        self.log_output.setMinimumHeight(130)
-        self.log_output.setPlaceholderText("Log aktivitas Raka & Sasa akan tampil di sini...")
+        self.log_output.setMinimumHeight(140)
+        self.log_output.setPlaceholderText("Log aktivitas Raka, Sasa & Vino akan tampil di sini...")
 
         agent_layout.addWidget(agent_title)
         agent_layout.addWidget(agent_desc)
@@ -222,6 +319,18 @@ class KantorAiPage(QWidget):
         else:
             self.workspace_badge.setText("Hubungkan Google dulu")
             self.workspace_badge.setStyleSheet(format_pill_stylesheet("neutral", self._theme_mode))
+
+        try:
+            flow_info = self._kantor_service.get_flow_session_info()
+            if flow_info.session_saved:
+                self.flow_badge.setText("Flow: Sesi Tersimpan")
+                self.flow_badge.setStyleSheet(format_pill_stylesheet("ok", self._theme_mode))
+            else:
+                self.flow_badge.setText("Flow: Ikut Login Google")
+                self.flow_badge.setStyleSheet(format_pill_stylesheet("warn", self._theme_mode))
+        except Exception:  # noqa: BLE001
+            self.flow_badge.setText("Flow: Belum Login")
+            self.flow_badge.setStyleSheet(format_pill_stylesheet("neutral", self._theme_mode))
 
     def _append_log(self, msg: str) -> None:
         self.log_output.append(msg)
@@ -288,14 +397,23 @@ class KantorAiPage(QWidget):
         self._worker = worker
         thread.start()
 
-    def _on_agents_finished(self, summary: KantorAgentRunSummary) -> None:
+    def _on_agents_finished(self, result: object) -> None:
         self.run_agents_btn.setEnabled(True)
-        self._append_log(
-            f"Selesai: Raka={summary.raka_completed}, Sasa={summary.sasa_completed}, "
-            f"Sisa={summary.skipped_or_remaining}."
-        )
-        for err in summary.errors:
-            self._append_log(f"Peringatan: {err}")
+        if isinstance(result, tuple) and len(result) == 2:
+            raka_sasa, vino = result
+            self._append_log(
+                f"Selesai: Raka={raka_sasa.raka_completed}, Sasa={raka_sasa.sasa_completed}, "
+                f"Vino={vino.videos_completed} (Flow={vino.flow_generated}, FFmpeg={vino.ffmpeg_fallback_generated})."
+            )
+            for err in list(raka_sasa.errors) + list(vino.errors):
+                self._append_log(f"Peringatan: {err}")
+        elif isinstance(result, KantorAgentRunSummary):
+            self._append_log(
+                f"Selesai: Raka={result.raka_completed}, Sasa={result.sasa_completed}, "
+                f"Sisa={result.skipped_or_remaining}."
+            )
+            for err in result.errors:
+                self._append_log(f"Peringatan: {err}")
 
     def _on_agents_failed(self, err: str) -> None:
         self.run_agents_btn.setEnabled(True)
@@ -317,8 +435,105 @@ class KantorAiPage(QWidget):
         except Exception as exc:  # noqa: BLE001
             self._append_log(f"Gagal membuka Dashboard 3D: {sanitize_gemini_error(exc)}")
 
+    def _on_login_flow(self) -> None:
+        if self._vino_thread is not None and self._vino_thread.isRunning():
+            return
+        self.login_flow_btn.setEnabled(False)
+        self.run_vino_btn.setEnabled(False)
+        self._append_log("Membuka browser untuk login Google Flow (sekali saja)...")
+
+        thread = QThread(self)
+        worker = _FlowLoginWorker(self._kantor_service)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._append_log)
+        worker.finished.connect(self._on_flow_login_finished)
+        worker.failed.connect(self._on_flow_login_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(self._cleanup_vino_worker)
+
+        self._vino_thread = thread
+        self._vino_worker = worker
+        thread.start()
+
+    def _on_flow_login_finished(self, ok: bool) -> None:
+        self.login_flow_btn.setEnabled(True)
+        self.run_vino_btn.setEnabled(True)
+        if ok:
+            self._append_log("Sesi Google Flow berhasil disimpan! Ke depannya tidak perlu login lagi.")
+        else:
+            self._append_log("Login Google Flow belum selesai/terdeteksi. Coba klik lagi bila perlu.")
+        self.refresh_state()
+
+    def _on_flow_login_failed(self, err: str) -> None:
+        self.login_flow_btn.setEnabled(True)
+        self.run_vino_btn.setEnabled(True)
+        self._append_log(f"Gagal login Google Flow: {err}")
+        self.refresh_state()
+
+    def _on_check_flow_credits(self) -> None:
+        try:
+            credits_val = self._kantor_service.check_flow_credits()
+            if credits_val is None:
+                self._append_log("Saldo kredit Google Flow belum terbaca (cek di halaman Flow).")
+            else:
+                self._append_log(f"Sisa kredit Google Flow: {credits_val}")
+        except Exception as exc:  # noqa: BLE001
+            self._append_log(f"Cek kredit Flow: {sanitize_gemini_error(exc)}")
+
+    def _on_run_vino(self) -> None:
+        if self._vino_thread is not None and self._vino_thread.isRunning():
+            return
+        self.run_vino_btn.setEnabled(False)
+        self.login_flow_btn.setEnabled(False)
+        use_flow = bool(self.use_flow_checkbox.isChecked())
+        self._append_log("Memulai Agent Vino (Video Generator)...")
+
+        thread = QThread(self)
+        worker = _VinoWorker(self._kantor_service, use_google_flow=use_flow)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._append_log)
+        worker.finished.connect(self._on_vino_finished)
+        worker.failed.connect(self._on_vino_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(self._cleanup_vino_worker)
+
+        self._vino_thread = thread
+        self._vino_worker = worker
+        thread.start()
+
+    def _on_vino_finished(self, summary: VinoRunSummary) -> None:
+        self.run_vino_btn.setEnabled(True)
+        self.login_flow_btn.setEnabled(True)
+        self._append_log(
+            f"Vino selesai: Total Video={summary.videos_completed} "
+            f"(Flow={summary.flow_generated}, FFmpeg={summary.ffmpeg_fallback_generated}), "
+            f"Sisa={summary.skipped_or_remaining}."
+        )
+        for err in summary.errors:
+            self._append_log(f"Peringatan Vino: {err}")
+
+    def _on_vino_failed(self, err: str) -> None:
+        self.run_vino_btn.setEnabled(True)
+        self.login_flow_btn.setEnabled(True)
+        self._append_log(f"Gagal menjalankan Vino: {err}")
+
+    def _cleanup_vino_worker(self) -> None:
+        if self._vino_worker is not None:
+            self._vino_worker.deleteLater()
+            self._vino_worker = None
+        if self._vino_thread is not None:
+            self._vino_thread.deleteLater()
+            self._vino_thread = None
+
     def shutdown_worker_safely(self, wait_ms: int = 3000) -> None:
         if self._worker_thread is not None and self._worker_thread.isRunning():
             self._worker_thread.quit()
             self._worker_thread.wait(wait_ms)
+        if self._vino_thread is not None and self._vino_thread.isRunning():
+            self._vino_thread.quit()
+            self._vino_thread.wait(wait_ms)
         self._dashboard_server.stop()

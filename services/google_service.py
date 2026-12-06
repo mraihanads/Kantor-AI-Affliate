@@ -138,11 +138,43 @@ class GoogleService:
         open_browser: bool = True,
         timeout_seconds: int | None = 180,
     ) -> GoogleAuthStatus:
-        """Run OAuth 2.0 Desktop PKCE consent flow in external system browser."""
-        auth_status = self._manager.auth_manager.connect_interactive(
-            open_browser=open_browser,
-            timeout_seconds=timeout_seconds,
-        )
+        """Run unified Google login (Drive/Sheets OAuth + Google Flow Chrome session) in one flow."""
+        cfg = self._config_service.get_config()
+        auth_status: GoogleAuthStatus | None = None
+
+        if open_browser and not getattr(cfg, "isolated_test_mode", False):
+            try:
+                from integrations.vino_flow_client import VinoFlowClient
+
+                flow_client = VinoFlowClient(
+                    session_root=cfg.session_dir,
+                    logger=self._logger,
+                    headless=False,
+                )
+                auth_status, flow_saved = flow_client.run_unified_google_login(
+                    lambda opener: self._manager.auth_manager.connect_interactive(
+                        open_browser=True,
+                        timeout_seconds=timeout_seconds,
+                        url_opener=opener,
+                    )
+                )
+                if flow_saved:
+                    self._logger.info("Sesi Google Flow berhasil disimpan bersamaan dengan login OAuth.")
+            except Exception as exc:
+                # Re-raise real OAuth/auth errors; only fall back to system browser if Playwright/Chrome launch failed.
+                if isinstance(exc, (GoogleIntegrationError, CollectorTimeoutError, InvalidInputError)):
+                    raise
+                self._logger.warning(
+                    f"Unified Chrome login dilewati ({exc}); fallback ke browser sistem untuk OAuth."
+                )
+                auth_status = None
+
+        if auth_status is None:
+            auth_status = self._manager.auth_manager.connect_interactive(
+                open_browser=open_browser,
+                timeout_seconds=timeout_seconds,
+            )
+
         if auth_status.authenticated:
             self._manager.record_operational_timestamps(
                 validated_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -216,6 +248,13 @@ class GoogleService:
         disc_res = self._manager.auth_manager.disconnect_token_detailed(
             revoke_remote=revoke_remote
         )
+        try:
+            from integrations.vino_flow_client import VinoFlowClient
+
+            cfg_now = self._config_service.get_config()
+            VinoFlowClient(session_root=cfg_now.session_dir, logger=self._logger).clear_session()
+        except Exception as exc:  # noqa: BLE001
+            self._logger.warning(f"Pembersihan sesi Google Flow dilewati: {exc}")
         updated_cfg = self._config_service.clear_google_resource_ids()
         self._manager.refresh_config(updated_cfg)
         self._manager.clear_google_metadata()

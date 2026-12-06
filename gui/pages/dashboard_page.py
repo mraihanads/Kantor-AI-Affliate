@@ -250,7 +250,7 @@ class DashboardPage(QWidget):
         )
 
         self.google_status_card = ServiceStatusCard(
-            title="Google (Drive & Sheets)",
+            title="Google (Drive, Sheets & Flow)",
             button_label="Login / Setup ↗",
             brand_pixmap=make_google_g_pixmap(44),
         )
@@ -351,8 +351,8 @@ class DashboardPage(QWidget):
         hero_card.setObjectName("HeroCollectCard")
         hero_card.setMinimumHeight(210)
         hero_layout = QVBoxLayout(hero_card)
-        hero_layout.setContentsMargins(24, 24, 24, 24)
-        hero_layout.setSpacing(16)
+        hero_layout.setContentsMargins(24, 22, 24, 22)
+        hero_layout.setSpacing(12)
 
         hero_top = QHBoxLayout()
         hero_top.setSpacing(16)
@@ -384,7 +384,7 @@ class DashboardPage(QWidget):
         self.start_collect_btn = QPushButton("→   Collect Sekarang")
         self.start_collect_btn.setObjectName("HeroCollectButton")
         self.start_collect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.start_collect_btn.setMinimumWidth(210)
+        self.start_collect_btn.setMinimumWidth(220)
         self.start_collect_btn.clicked.connect(
             lambda: self.navigate_requested.emit("collector")
         )
@@ -394,15 +394,18 @@ class DashboardPage(QWidget):
 
         kantor_row = QHBoxLayout()
         kantor_row.addStretch(1)
-        self.open_kantor_ai_btn = QPushButton("🤖  Buka Kantor AI (Raka, Sasa & 3D) ↗")
+        self.open_kantor_ai_btn = QPushButton("🤖  Buka Kantor ↗")
         self.open_kantor_ai_btn.setProperty("variant", "secondary")
         self.open_kantor_ai_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_kantor_ai_btn.setMinimumWidth(220)
+        self.open_kantor_ai_btn.setMinimumHeight(40)
         self.open_kantor_ai_btn.clicked.connect(
             lambda: self.navigate_requested.emit("kantor_ai")
         )
         kantor_row.addWidget(self.open_kantor_ai_btn)
         kantor_row.addStretch(1)
         hero_layout.addLayout(kantor_row)
+        hero_layout.addStretch(1)
 
         bottom_grid.addWidget(recent_card, 0, 0)
         bottom_grid.addWidget(hero_card, 0, 1)

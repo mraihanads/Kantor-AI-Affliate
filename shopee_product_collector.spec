@@ -26,6 +26,7 @@ datas: list[tuple[str, str]] = []
 datas += collect_data_files("certifi")
 datas += collect_data_files("httplib2")
 datas += collect_data_files("googleapiclient")
+datas += collect_data_files("imageio_ffmpeg")
 
 # Optional read-only public OAuth Desktop client ID config (never personal tokens or workspace .env)
 bundled_oauth_cfg = PROJECT_ROOT / "config" / "google_oauth_client.json"
@@ -75,11 +76,16 @@ hiddenimports: list[str] = [
     "oauthlib",
     "oauthlib.oauth2",
     "uritemplate",
-    # Playwright Sync API & greenlet runtime
+    # Playwright Sync/Async API & greenlet runtime + Agent Vino (Google Flow & FFmpeg)
     "playwright",
     "playwright.sync_api",
+    "playwright.async_api",
     "playwright._impl._driver",
     "playwright._impl._transport",
+    "flow_provider",
+    "imageio_ffmpeg",
+    "PIL",
+    "PIL.Image",
     "greenlet",
     "pyee",
     # Config & persistence

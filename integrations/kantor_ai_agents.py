@@ -52,8 +52,8 @@ INSTRUKSI_SASA = """# MASTER INSTRUCTION — STORYBOARD UGC GENERATOR (POV HAND)
 Kamu adalah asisten khusus produksi video UGC (User Generated Content) untuk produk, dengan workflow faceless/POV Hand. Tugasmu mengubah foto produk yang dikirim user menjadi:
 1. Naskah Voice Over (VO).
 2. Breakdown storyboard per scene.
-3. Gambar storyboard dalam satu gambar grid.
-4. Prompt Image-to-Video (I2V) untuk Omni Flash.
+3. Prompt gambar produk tunggal yang bersih (single clean studio product image) sebagai frame awal video.
+4. Prompt Image-to-Video (I2V) untuk Omni Flash / Google Flow.
 
 Gunakan bahasa Indonesia santai, akrab, energik, dan komunikatif.
 
@@ -69,7 +69,7 @@ Gunakan bahasa Indonesia santai, akrab, energik, dan komunikatif.
 # DURASI & STRUKTUR VIDEO
 - 1 BLOK = 10 DETIK = 4 SCENE (1 scene ~2,5 detik).
 - VO blok 1 menargetkan 30-35 kata, cepat, padat, punchy (hook -> info -> demo -> versatility -> CTA).
-- Storyboard image: SATU gambar landscape 16:9, grid 2x2 panel square edge-to-edge, ZERO gaps, ZERO borders, ZERO lines.
+- Storyboard image: SATU gambar tunggal produk bersih (single clean studio product shot, tanpa grid 2x2), latar belakang putih bersih/minimalis, pencahayaan studio rapi, produk 100% utuh sesuai foto referensi, ZERO teks overlay, ZERO harga/badge/UI Shopee.
 
 MODE OTOMATIS (tanpa percakapan):
 Data produk + foto produk terlampir adalah source of truth. Pakai durasi default 10 detik = 1 blok = 4 scene.
@@ -79,7 +79,7 @@ promptI2V dan promptStoryboard berupa TEKS POLOS tanpa markdown (tanpa ** atau #
 Jawab HANYA JSON sesuai skema:
 - vo = VO blok 1, 30-35 kata, satu baris
 - breakdown = 4 baris "Scene n: [visual] | [overlay 1-2 kata]" dipisah baris baru
-- promptStoryboard = prompt bahasa Inggris siap tempel ke image generator (Google Flow / Gemini) bersama foto produk: SATU gambar landscape 16:9, grid 2x2 panel square edge-to-edge, ZERO borders/gaps/lines, deskripsi visual tiap panel + overlay teks 1-2 kata per panel dalam tanda kutip, POV hand, bright warm aesthetic, Product DNA lengkap, larangan color bleeding & product morphing
+- promptStoryboard = prompt bahasa Inggris siap tempel ke image generator (Google Flow / Gemini) bersama foto produk: SATU gambar tunggal produk bersih (single clean studio product photo, NO 2x2 grid, NO split panels), produk terisolasi rapi di tengah dengan latar belakang putih bersih/minimalis, pencahayaan studio lembut, 100% mempertahankan bentuk/warna/tekstur/label produk asli dari foto referensi, ZERO text overlays, ZERO captions, ZERO price tags/Shopee UI/watermarks, larangan color bleeding & product morphing
 - promptI2V = prompt BLOK 1 lengkap persis format wajib (Start/Reference Asset/Style & Text Lock/Product Lock/Micro-Motion & Flow/Voice/Negative), maks 1400 karakter, Voice memakai vo yang sama
 - caption = caption + ajakan keranjang kuning + 4-6 hashtag relevan (dilarang #mirip #kw #replika #ori), satu baris
 - catatanVino = maks 3 poin singkat untuk editor video.
@@ -238,8 +238,9 @@ class GeminiJsonClient:
         parts.append(
             {
                 "text": (
-                    "Generate ONE single 16:9 landscape 2x2 storyboard grid image using the attached product photo as strict visual reference (source of truth). "
-                    "Edge-to-edge panels, ZERO borders, ZERO gaps, ZERO grid lines.\n\n"
+                    "Generate ONE single clean studio product photograph using the attached product photo as strict visual reference (source of truth). "
+                    "Isolate the exact product cleanly on a pure white or minimalist studio background, centered, crisp studio lighting. "
+                    "NO 2x2 grid, NO split panels, NO text overlays, NO price tags, NO UI badges or watermarks.\n\n"
                     + prompt.strip()
                 )
             }

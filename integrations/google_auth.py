@@ -822,6 +822,7 @@ class GoogleAuthManager:
         open_browser: bool = True,
         timeout_seconds: int | None = 180,
         force_consent: bool = False,
+        url_opener: Any = None,
     ) -> GoogleAuthStatus:
         """Execute OAuth 2.0 Desktop PKCE flow in external system browser and encrypt token."""
         resolved = self.resolve_client_config()
@@ -881,7 +882,41 @@ class GoogleAuthManager:
                 if timeout_seconds is not None:
                     server_kwargs["timeout_seconds"] = timeout_seconds
 
-            creds = flow.run_local_server(**server_kwargs)
+            if url_opener is not None and open_browser:
+                import webbrowser
+
+                _orig_open = webbrowser.open
+                _orig_open_new = webbrowser.open_new
+                _orig_open_new_tab = webbrowser.open_new_tab
+                _orig_get = webbrowser.get
+
+                class _PlaywrightBrowserProxy:
+                    def open(self, url: str, new: int = 0, autoraise: bool = True) -> bool:
+                        url_opener(url)
+                        return True
+
+                    def open_new(self, url: str) -> bool:
+                        url_opener(url)
+                        return True
+
+                    def open_new_tab(self, url: str) -> bool:
+                        url_opener(url)
+                        return True
+
+                _proxy = _PlaywrightBrowserProxy()
+                webbrowser.open = _proxy.open  # type: ignore[assignment]
+                webbrowser.open_new = _proxy.open_new  # type: ignore[assignment]
+                webbrowser.open_new_tab = _proxy.open_new_tab  # type: ignore[assignment]
+                webbrowser.get = lambda using=None: _proxy  # type: ignore[assignment]
+                try:
+                    creds = flow.run_local_server(**server_kwargs)
+                finally:
+                    webbrowser.open = _orig_open  # type: ignore[assignment]
+                    webbrowser.open_new = _orig_open_new  # type: ignore[assignment]
+                    webbrowser.open_new_tab = _orig_open_new_tab  # type: ignore[assignment]
+                    webbrowser.get = _orig_get  # type: ignore[assignment]
+            else:
+                creds = flow.run_local_server(**server_kwargs)
             if creds is None:
                 raise GoogleAuthError(
                     "Login Google dibatalkan atau waktu tunggu habis sebelum persetujuan selesai."

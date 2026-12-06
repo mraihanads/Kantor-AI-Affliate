@@ -12,5 +12,11 @@ google-auth-httplib2>=0.2.0
 PySide6>=6.8.0
 pyinstaller>=6.10.0
 
+# Video Generation (Agent Vino: Google Flow + Storyboard + FFmpeg)
+pillow>=10.0.0
+imageio-ffmpeg>=0.5.0
+# Optional CLI/provider install: pip install "git+https://github.com/DiegoLopez0208/google-flow-skill.git@v2.3.0"
+google-flow-skill>=2.3.0
+
 # Automated Testing
 pytest>=8.0.0

@@ -14,6 +14,8 @@ from integrations.kantor_ai_agents import (
     KantorAgentRunSummary,
     KantorAiAgentRunner,
 )
+from integrations.vino_agent import VinoAgentRunner, VinoRunSummary
+from integrations.vino_flow_client import FlowSessionInfo, VinoFlowClient
 from services.config_service import ConfigService
 from services.google_service import GoogleService
 from utils.exceptions import GoogleIntegrationError
@@ -51,7 +53,10 @@ class KantorAiService:
         with self._status_lock:
             agents = dict(self._live_status.get("agents") or {})
             if not active:
-                agents.clear()
+                if agent and agent != "idle":
+                    agents.pop(agent, None)
+                else:
+                    agents.clear()
             elif agent and agent != "idle":
                 if task:
                     agents[agent] = task
@@ -136,7 +141,8 @@ class KantorAiService:
                 on_agent_status=_handle_agent_status,
             )
         finally:
-            self._set_live_status(active=False, agent="idle", task="")
+            self._set_live_status(active=False, agent="raka", task="")
+            self._set_live_status(active=False, agent="sasa", task="")
 
     def fetch_papan_kerja_csv(self) -> str:
         """Fetch `Papan Kerja` rows via OAuth Sheets API and serialize as RFC 4180 CSV."""
@@ -154,3 +160,71 @@ class KantorAiService:
         for r in rows:
             writer.writerow(r)
         return buf.getvalue()
+
+    def get_flow_client(self) -> VinoFlowClient:
+        """Build a `VinoFlowClient` bound to the active persistent session directory."""
+        cfg = self._config_service.get_config()
+        return VinoFlowClient(
+            session_root=cfg.session_dir,
+            logger=self._logger,
+            headless=bool(cfg.headless),
+        )
+
+    def get_flow_session_info(self) -> FlowSessionInfo:
+        """Return whether a persistent Google Flow Chrome session is saved."""
+        return self.get_flow_client().get_session_info()
+
+    def login_google_flow(
+        self, *, on_progress: Callable[[str], None] | None = None
+    ) -> bool:
+        """Open Chrome so the user can sign in once to Google Flow (saved persistently)."""
+        return self.get_flow_client().login_interactive(on_progress=on_progress)
+
+    def check_flow_credits(self) -> int | None:
+        """Read remaining Google Flow credits using the saved Chrome session."""
+        return self.get_flow_client().check_credits()
+
+    def run_vino(
+        self,
+        *,
+        use_google_flow: bool = True,
+        fallback_to_ffmpeg: bool = True,
+        max_videos: int = 10,
+        on_progress: Callable[[str], None] | None = None,
+    ) -> VinoRunSummary:
+        """Run Agent Vino on all pending `Script` rows in `Papan Kerja`."""
+        ready, reason = self._google_service.is_ready_for_sync()
+        if not ready:
+            raise GoogleIntegrationError(reason)
+
+        cfg = self._config_service.get_config()
+        output_root = cfg.screenshot_dir.parent
+        flow_client = self.get_flow_client()
+        runner = VinoAgentRunner(
+            sheets_client=self._google_service.manager.sheets_client,
+            drive_client=self._google_service.manager.drive_client,
+            flow_client=flow_client,
+            output_root=output_root,
+            logger=self._logger,
+        )
+
+        def _handle_agent_status(agent_name: str, msg: str) -> None:
+            self._set_live_status(active=True, agent=agent_name, task=msg)
+
+        def _handle_progress(msg: str) -> None:
+            if on_progress is not None:
+                on_progress(msg)
+
+        self._set_live_status(active=True, agent="vino", task="Vino menyiapkan produksi video...")
+        try:
+            return runner.process_pending_rows(
+                cfg.google_spreadsheet_id,
+                drive_folder_id=cfg.google_drive_folder_id,
+                use_google_flow=use_google_flow,
+                fallback_to_ffmpeg=fallback_to_ffmpeg,
+                max_videos=max_videos,
+                on_progress=_handle_progress,
+                on_agent_status=_handle_agent_status,
+            )
+        finally:
+            self._set_live_status(active=False, agent="vino", task="")

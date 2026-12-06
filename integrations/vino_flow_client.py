@@ -97,7 +97,11 @@ class VinoFlowClient:
                 'flow-base-prompt-box button[aria-label*="onfiguraci" i], '
                 'flow-base-prompt-box button[aria-label*="etting" i], '
                 'flow-base-prompt-box button[aria-label*="onfig" i], '
-                'flow-base-prompt-box button[aria-label*="etelan" i]'
+                'flow-base-prompt-box button[aria-label*="etelan" i], '
+                'flow-base-prompt-box button:has(mat-icon:has-text("tune")), '
+                'flow-base-prompt-box button:has(mat-icon:has-text("settings")), '
+                'flow-base-prompt-box button[aria-haspopup="menu"], '
+                'flow-base-prompt-box button[aria-haspopup="dialog"]'
             )
             configure.SEL_MODEL_BTN = (
                 'button[aria-label*="familia de modelos" i], '
@@ -137,7 +141,7 @@ class VinoFlowClient:
 
     @staticmethod
     async def _minimize_browser_window(page: Any) -> None:
-        """Minimize Chrome via CDP so Google Flow runs in the background without blocking the user's screen."""
+        """Move Chrome off-screen via CDP so it stays invisible while Angular overlays still render."""
         try:
             cdp = await page.context.new_cdp_session(page)
             win = await cdp.send("Browser.getWindowForTarget")
@@ -145,7 +149,16 @@ class VinoFlowClient:
             if win_id is not None:
                 await cdp.send(
                     "Browser.setWindowBounds",
-                    {"windowId": win_id, "bounds": {"windowState": "minimized"}},
+                    {
+                        "windowId": win_id,
+                        "bounds": {
+                            "left": -2400,
+                            "top": 50,
+                            "width": 1280,
+                            "height": 900,
+                            "windowState": "normal",
+                        },
+                    },
                 )
             await cdp.detach()
         except Exception:

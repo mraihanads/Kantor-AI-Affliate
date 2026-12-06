@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -150,6 +151,8 @@ class VinoAgentRunner:
                 ref_image=photo_path,
                 on_progress=on_progress,
             )
+            # Delete raw downloaded product image immediately after Storyboard generation
+            photo_path.unlink(missing_ok=True)
             if drive_folder_id and "storyboard" in col_map:
                 try:
                     sb_folder = self.drive_client.ensure_subfolder(drive_folder_id, "Storyboard")
@@ -358,6 +361,9 @@ class VinoAgentRunner:
                         },
                         col_map,
                     )
+                    if drive_folder_id:
+                        # Clean up local temporary frames, storyboard, and video once uploaded to Drive
+                        shutil.rmtree(row_dir, ignore_errors=True)
                     summary.videos_completed += 1
                     mode_tag = "Google Flow" if used_flow else "Storyboard FFmpeg"
                     _emit(f"Selesai ({mode_tag}): {row_id} -> Siap Posting")

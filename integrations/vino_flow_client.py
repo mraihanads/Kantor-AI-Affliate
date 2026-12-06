@@ -93,25 +93,95 @@ class VinoFlowClient:
                 'button[aria-label*="New project" i], '
                 'button[aria-label*="royecto nuevo" i]'
             )
+            configure.IMAGE_MODELS = ["Nano Banana Pro", "Nano Banana 2.1", "Nano Banana 2", "Nano Banana 2 Lite"]
+            configure.SEL_MODEL_IMG = {m: m for m in configure.IMAGE_MODELS}
+
+            async def _patcheable_click_option(page: Any, option: tuple[str, str], label: str) -> None:
+                icon, text = option
+                # Close any lingering model-picker menu without closing the main settings panel
+                if await page.locator('[role="menuitem"]').count() > 0:
+                    await page.keyboard.press("Escape")
+                    await page.wait_for_timeout(300)
+
+                if label == "aspect ratio":
+                    # Check if aspect ratio is already selected on a dropdown button (e.g. "9:16\narrow_drop_down")
+                    ratio_dd = page.locator(
+                        'div.cdk-overlay-container button:has-text("arrow_drop_down")'
+                    )
+                    for idx in range(await ratio_dd.count()):
+                        btn = ratio_dd.nth(idx)
+                        btn_txt = (await btn.inner_text()).strip()
+                        if ":" in btn_txt:
+                            if text in btn_txt:
+                                return
+                            await btn.click(force=True)
+                            await page.wait_for_timeout(600)
+                            for opt_sel in (
+                                f'[role="menuitem"]:has-text("{text}")',
+                                f'[role="option"]:has-text("{text}")',
+                                f'div.cdk-overlay-container button:has-text("{text}")',
+                            ):
+                                opt = page.locator(opt_sel)
+                                if await opt.count() > 0 and await opt.first.is_visible():
+                                    await opt.first.click(force=True)
+                                    await page.wait_for_timeout(500)
+                                    return
+                            break
+
+                extra_terms: list[str] = [icon, text]
+                if text == "9:16":
+                    extra_terms.extend(["Portrait", "Vertical", "9:16"])
+                elif text == "16:9":
+                    extra_terms.extend(["Landscape", "Horizontal", "16:9"])
+                for term in extra_terms:
+                    for sel in (
+                        f'[role="radio"]:has-text("{term}")',
+                        f'div.cdk-overlay-container button:has-text("{term}")',
+                        f'button:has-text("{term}")',
+                    ):
+                        loc = page.locator(sel)
+                        cnt = await loc.count()
+                        for idx in range(cnt):
+                            item = loc.nth(idx)
+                            try:
+                                if await item.is_visible():
+                                    await item.click(force=True)
+                                    await page.wait_for_timeout(500)
+                                    return
+                            except Exception:
+                                continue
+                overlay_btns = await page.evaluate(
+                    """() => [...document.querySelectorAll('div.cdk-overlay-container [role="radio"], div.cdk-overlay-container button')]
+                        .map(e => (e.innerText || '').trim()).filter(Boolean)"""
+                )
+                raise RuntimeError(
+                    f"Opsi {label} ('{icon}'/'{text}') tidak ditemukan. Isi panel: {overlay_btns}"
+                )
+
+            configure._click_option = _patcheable_click_option
+
             configure.SEL_CONFIG_BTN = (
+                'flow-base-prompt-box button[aria-label*="Settings trigger" i], '
                 'flow-base-prompt-box button[aria-label*="onfiguraci" i], '
-                'flow-base-prompt-box button[aria-label*="etting" i], '
-                'flow-base-prompt-box button[aria-label*="onfig" i], '
-                'flow-base-prompt-box button[aria-label*="etelan" i], '
-                'flow-base-prompt-box button:has(mat-icon:has-text("tune")), '
-                'flow-base-prompt-box button:has(mat-icon:has-text("settings")), '
-                'flow-base-prompt-box button[aria-haspopup="menu"], '
-                'flow-base-prompt-box button[aria-haspopup="dialog"]'
+                'flow-base-prompt-box button:has-text("Video"), '
+                'flow-base-prompt-box button:has-text("Image"), '
+                'flow-base-prompt-box button:has-text("Imagen")'
             )
             configure.SEL_MODEL_BTN = (
                 'button[aria-label*="familia de modelos" i], '
                 'button[aria-label*="model" i]'
             )
             canvas.SEL_ADD_MENU = (
+                'button[aria-label*="Add ingredients to the prompt box" i], '
                 'button[aria-label*="ingredientes al cuadro" i], '
-                'button[aria-label*="Add" i][aria-label*="prompt" i], '
-                'button[aria-label*="ingredients" i], '
                 'flow-base-prompt-box button:has(mat-icon:has-text("add"))'
+            )
+            canvas.SEL_UPLOAD = (
+                'div.cdk-overlay-container button:has-text("Upload image"), '
+                'div.cdk-overlay-container button:has-text("Upload media"), '
+                'div.cdk-overlay-container button:has-text("Upload file"), '
+                'div.cdk-overlay-container button:has-text("Cargar contenido multimedia"), '
+                'div.cdk-overlay-container button:has(mat-icon:text-is("upload"))'
             )
             canvas.SEL_SLOT_START = (
                 f'{canvas.SEL_FRAME_BAR} button:has-text("Start"), '
@@ -123,11 +193,15 @@ class VinoFlowClient:
                 f'{canvas.SEL_FRAME_BAR} button:has-text("Finalizar"), '
                 f'{canvas.SEL_FRAME_BAR} button:has-text("Akhir")'
             )
+            canvas.SEL_FRAME_DIALOG = (
+                '[role="dialog"]:has(input[aria-label*="Search" i]), '
+                '[role="dialog"]:has(input[aria-label*="Cari" i]), '
+                '[role="dialog"]:has(input[aria-label*="Buscar" i]), '
+                '[role="dialog"]:has(img)'
+            )
             prompt.SEL_SUBMIT = (
+                'button[aria-label*="Start generation" i], '
                 'button[aria-label*="niciar generaci" i], '
-                'button[aria-label*="Generate" i], '
-                'button[aria-label*="Create" i], '
-                'flow-base-prompt-box button[type="submit"], '
                 'flow-base-prompt-box button:has(mat-icon:has-text("arrow_forward"))'
             )
             download.SEL_HOTBAR_MENU = (
@@ -136,12 +210,58 @@ class VinoFlowClient:
                 'flow-tile-container button[aria-label*="more" i], '
                 'flow-tile-container button:has(mat-icon:has-text("more_vert"))'
             )
+
+            async def _patched_open_tile_menu(page: Any, asset_id: str) -> None:
+                from flow_provider.browser import close_overlays
+
+                await close_overlays(page)
+                tile = page.locator(download._tile_for(asset_id))
+                if await tile.count() == 0:
+                    raise RuntimeError("Could not find that result on Flow's canvas.")
+                await tile.first.scroll_into_view_if_needed()
+                await tile.first.hover(force=True)
+                await page.wait_for_timeout(1200)
+
+                menu = tile.first.locator(
+                    'button[aria-label*="opciones" i], '
+                    'button[aria-label*="options" i], '
+                    'button[aria-label*="more" i], '
+                    'button:has(mat-icon:has-text("more_vert"))'
+                )
+                if await menu.count() == 0:
+                    raise RuntimeError("The result's options menu never appeared on hover.")
+                await menu.first.click(force=True)
+                await page.wait_for_timeout(1200)
+
+            download._open_tile_menu = _patched_open_tile_menu
         except Exception:
             pass
 
     @staticmethod
+    async def _dismiss_cookie_banner(page: Any) -> None:
+        """Dismiss Google's bottom cookie consent bar if it covers flow-base-prompt-box."""
+        for sel in (
+            'button:has-text("Agree")',
+            'button:has-text("No thanks")',
+            'button:has-text("Setuju")',
+            'button:has-text("Acepto")',
+        ):
+            try:
+                btn = page.locator(sel)
+                if await btn.count() > 0 and await btn.first.is_visible():
+                    await btn.first.click()
+                    await page.wait_for_timeout(600)
+                    return
+            except Exception:
+                pass
+
+    @staticmethod
     async def _minimize_browser_window(page: Any) -> None:
-        """Move Chrome off-screen via CDP so it stays invisible while Angular overlays still render."""
+        """Keep Chrome visible with a clean 1280x740 window so the bottom prompt bar is never clipped."""
+        try:
+            await page.set_viewport_size({"width": 1280, "height": 720})
+        except Exception:
+            pass
         try:
             cdp = await page.context.new_cdp_session(page)
             win = await cdp.send("Browser.getWindowForTarget")
@@ -152,10 +272,10 @@ class VinoFlowClient:
                     {
                         "windowId": win_id,
                         "bounds": {
-                            "left": -2400,
-                            "top": 50,
+                            "left": 40,
+                            "top": 30,
                             "width": 1280,
-                            "height": 900,
+                            "height": 740,
                             "windowState": "normal",
                         },
                     },
@@ -565,6 +685,7 @@ class VinoFlowClient:
                 if on_progress:
                     on_progress("Membuat proyek baru di Google Flow...")
                 await flow.create_project()
+                await self._dismiss_cookie_banner(page)
 
                 has_frames = bool(
                     (start_frame is not None and Path(start_frame).exists())
@@ -649,8 +770,8 @@ class VinoFlowClient:
         prompt: str,
         output_path: Path,
         ref_image: Path | None = None,
-        ratio: str = "9:16",
-        model: str = "Nano Banana 2",
+        ratio: str = "16:9",
+        model: str = "Nano Banana 2 Lite",
         resolution: str = "1K",
         on_progress: Callable[[str], None] | None = None,
     ) -> Path:
@@ -703,7 +824,19 @@ class VinoFlowClient:
                         break
 
                 await flow.create_project()
-                await flow.select_image_mode(aspect_ratio=ratio, count=1, model=model)
+                await self._dismiss_cookie_banner(page)
+                try:
+                    await flow.select_image_mode(aspect_ratio=ratio, count=1, model=model)
+                except Exception as cfg_exc:
+                    btns = await page.evaluate(
+                        """() => [...document.querySelectorAll('flow-base-prompt-box button')].map(b => ({
+                            text: (b.innerText || '').trim(),
+                            aria: b.getAttribute('aria-label') || ''
+                        }))"""
+                    )
+                    raise GoogleFlowGenerationError(
+                        f"{cfg_exc} | PromptBox buttons: {btns}"
+                    ) from cfg_exc
                 if ref_image is not None and Path(ref_image).exists():
                     if on_progress:
                         on_progress(f"Mengunggah Foto Produk sebagai referensi Storyboard...")

@@ -67,20 +67,20 @@ Gunakan bahasa Indonesia santai, akrab, energik, dan komunikatif.
    - CTA penutup selalu mengarah ke "keranjang kuning" / "klik produk di video ini".
 
 # DURASI & STRUKTUR VIDEO
-- 1 BLOK = 10 DETIK = 4 SCENE (1 scene ~2,5 detik).
-- VO blok 1 menargetkan 30-35 kata, cepat, padat, punchy (hook -> info -> demo -> versatility -> CTA).
+- 1 BLOK = 8 DETIK = 4 SCENE (1 scene ~2 detik).
+- VO blok 1 menargetkan 22-26 kata, cepat, padat, punchy agar pas di durasi 8 detik (hook -> info -> demo -> CTA).
 - Storyboard image: SATU gambar landscape 16:9, grid 2x2 panel square edge-to-edge (4 slide), ZERO gaps, ZERO borders, ZERO lines.
 
 MODE OTOMATIS (tanpa percakapan):
-Data produk + foto produk terlampir adalah source of truth. Pakai durasi default 10 detik = 1 blok = 4 scene.
+Data produk + foto produk terlampir adalah source of truth. Pakai durasi default 8 detik = 1 blok = 4 scene.
 ATURAN KLAIM KERAS: VO, overlay, dan caption HANYA boleh menyebut keunggulan dari kolom Keunggulan + hal yang jelas terlihat di foto.
 DILARANG menyebut bahan/material, kualitas ("premium", "awet", "kuat"), kapasitas ("muat banyak", "luas"), kenyamanan, atau fungsi yang tidak tertulis.
 promptI2V dan promptStoryboard berupa TEKS POLOS tanpa markdown (tanpa ** atau #), label bagian tetap ada (Start:, Reference Asset:, Style & Text Lock:, Product Lock:, Micro-Motion & Flow:, Voice:, Negative:). promptI2V maksimal 1400 karakter.
 Jawab HANYA JSON sesuai skema:
-- vo = VO blok 1, 30-35 kata, satu baris
+- vo = VO blok 1, 22-26 kata, satu baris
 - breakdown = 4 baris "Scene n: [visual] | [overlay 1-2 kata]" dipisah baris baru
-- promptStoryboard = prompt bahasa Inggris siap tempel ke image generator (Google Flow / Gemini) bersama foto produk: SATU gambar landscape 16:9, grid 2x2 panel square edge-to-edge (4 slide), ZERO borders/gaps/lines, deskripsi visual tiap panel + overlay teks 1-2 kata per panel dalam tanda kutip, POV hand, bright warm aesthetic, Product DNA lengkap, larangan color bleeding & product morphing
-- promptI2V = prompt BLOK 1 lengkap persis format wajib (Start/Reference Asset/Style & Text Lock/Product Lock/Micro-Motion & Flow/Voice/Negative), maks 1400 karakter, Voice memakai vo yang sama
+- promptStoryboard = prompt bahasa Inggris siap tempel ke image generator (Google Flow / Gemini) bersama foto produk: SATU gambar landscape 16:9, grid 2x2 panel square edge-to-edge (4 slide tanpa garis/gap/border), aesthetic warm sunlit lifestyle UGC (Panel 1: POV hand menampilkan produk, Panel 2: macro close-up detail/tekstur dengan tangan, Panel 3: POV hand demo fungsi/sudut lain, Panel 4: produk dipakai/ditata di suasana daily lifestyle yang estetik), tiap panel diberi 1 label teks singkat 1-2 kata di dalam badge brush-stroke putih/warna estetik miring ringan + aksen doodle garis putih minimalis, Product DNA 100% persis foto referensi, larangan color bleeding & product morphing
+- promptI2V = prompt BLOK 1 (0-8s) bahasa Inggris lengkap persis format wajib: "Start: Scene 1 | Range: Scene 1-4 | Duration: 8s", "Reference Asset: The attached image is a storyboard grid. DO NOT render as a collage or split-screen. Read the four panels as a sequential timeline.", "Style & Text Lock: Generate one immersive full-screen continuous UGC POV-hand video smoothly transitioning from Scene 1 through Scene 4, maintaining minimal text overlays and warm clean aesthetic while excluding all grid lines/borders/panel edges.", "Product Lock: ..." (detail produk 100% persis referensi), "Micro-Motion & Flow: ..." (alur gerakan berurutan Scene 1 -> 2 -> 3 -> 4), "Voice: Fast, casual, enthusiastic Indonesian UGC voice | \"[isi vo]\"", "Negative: Collage, split screen, white borders, frames, grid lines, panel edges, storyboard UI, corner numbers, text glitching, product morphing, color bleeding, warped proportions.", maks 1400 karakter
 - caption = caption + ajakan keranjang kuning + 4-6 hashtag relevan (dilarang #mirip #kw #replika #ori), satu baris
 - catatanVino = maks 3 poin singkat untuk editor video.
 """
@@ -162,9 +162,9 @@ class GeminiJsonClient:
         last_code = 0
         last_payload: dict[str, Any] = {}
 
-        for attempt in range(2):
+        for attempt in range(3):
             if attempt > 0:
-                time.sleep(5)
+                time.sleep(5 * attempt)
             for model_name in models_order:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
                 headers = {
@@ -413,6 +413,7 @@ class KantorAiAgentRunner:
         *,
         raka_context: dict[str, str] | None = None,
         drive_folder_id: str = "",
+        generate_storyboard_image: bool = True,
         on_progress: Callable[[str], None] | None = None,
     ) -> None:
         produk = self._cell(row_vals, col_map, "produk")
@@ -497,7 +498,7 @@ class KantorAiAgentRunner:
             raise GoogleIntegrationError("Jawaban Gemini untuk Sasa tidak lengkap.")
 
         storyboard_link = ""
-        if "storyboard" in col_map and prompt_sb:
+        if generate_storyboard_image and "storyboard" in col_map and prompt_sb:
             if on_progress:
                 on_progress(f"Sasa membuat gambar storyboard {row_id}...")
             img_out = self.gemini_client.generate_image(
@@ -546,6 +547,8 @@ class KantorAiAgentRunner:
         drive_folder_id: str = "",
         max_calls: int = 100,
         delay_seconds: float = 1.5,
+        generate_storyboard_image: bool = True,
+        target_row_num: int | None = None,
         on_progress: Callable[[str], None] | None = None,
         on_agent_status: Callable[[str, str], None] | None = None,
     ) -> KantorAgentRunSummary:
@@ -559,6 +562,8 @@ class KantorAiAgentRunner:
         col_map = self._build_header_map(rows[0])
         pending_items: list[tuple[int, list[str], str, bool]] = []
         for idx, raw_row in enumerate(rows[1:], start=2):
+            if target_row_num is not None and idx != target_row_num:
+                continue
             row_vals = list(raw_row)
             status = self._cell(row_vals, col_map, "status").lower()
             if status != "riset":
@@ -610,6 +615,7 @@ class KantorAiAgentRunner:
                         col_map,
                         raka_context=raka_ctx,
                         drive_folder_id=drive_folder_id,
+                        generate_storyboard_image=generate_storyboard_image,
                         on_progress=lambda m: _emit_agent("sasa", m),
                     )
                     with summary_lock:

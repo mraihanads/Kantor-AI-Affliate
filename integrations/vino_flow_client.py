@@ -219,21 +219,60 @@ class VinoFlowClient:
                 if await tile.count() == 0:
                     raise RuntimeError("Could not find that result on Flow's canvas.")
                 await tile.first.scroll_into_view_if_needed()
+                box = await tile.first.bounding_box()
+                if box:
+                    await page.mouse.move(
+                        box["x"] + box["width"] / 2,
+                        box["y"] + box["height"] / 2,
+                    )
                 await tile.first.hover(force=True)
                 await page.wait_for_timeout(1200)
 
-                menu = tile.first.locator(
+                menu_sel = (
                     'button[aria-label*="opciones" i], '
                     'button[aria-label*="options" i], '
                     'button[aria-label*="more" i], '
                     'button:has(mat-icon:has-text("more_vert"))'
                 )
+                menu = tile.first.locator(menu_sel)
+                if await menu.count() == 0:
+                    # Try right-clicking the tile directly to open the context menu
+                    await tile.first.click(button="right", force=True)
+                    await page.wait_for_timeout(1000)
+                    if await page.locator(download.SEL_DL_ITEM).count() > 0:
+                        return
+                    menu = page.locator(download.SEL_HOTBAR_MENU)
                 if await menu.count() == 0:
                     raise RuntimeError("The result's options menu never appeared on hover.")
                 await menu.first.click(force=True)
                 await page.wait_for_timeout(1200)
 
             download._open_tile_menu = _patched_open_tile_menu
+
+            async def _patched_find_resolution(page: Any, resolution: str) -> Any:
+                order = [resolution] + [r for r in download.RESOLUTIONS if r != resolution]
+                for res in order:
+                    loc = page.locator(f'[role="menuitem"]:has-text("{res}")')
+                    for i in range(await loc.count()):
+                        item = loc.nth(i)
+                        try:
+                            if not await item.is_visible() or not await item.is_enabled():
+                                continue
+                            disabled_attr = await item.get_attribute("disabled")
+                            aria_disabled = await item.get_attribute("aria-disabled")
+                            if disabled_attr is not None or aria_disabled == "true":
+                                continue
+                            text = await item.inner_text()
+                            if "Upgrade" in text:
+                                continue
+                            if "GIF" in text and resolution != "270p":
+                                continue
+                            return item
+                        except Exception:
+                            continue
+                return None
+
+            download._find_resolution = _patched_find_resolution
         except Exception:
             pass
 
@@ -620,9 +659,11 @@ class VinoFlowClient:
         output_path: Path,
         start_frame: Path | None = None,
         end_frame: Path | None = None,
+        refs: list[Path] | None = None,
         ratio: str = "9:16",
         model: str = "Veo 3.1 - Lite",
         resolution: str = "720p",
+        duration: int | None = 8,
         on_progress: Callable[[str], None] | None = None,
     ) -> FlowVideoResult:
         """Generate a single video clip in Google Flow and download it to `output_path`."""
@@ -640,9 +681,11 @@ class VinoFlowClient:
                     output_path=out_file,
                     start_frame=start_frame,
                     end_frame=end_frame,
+                    refs=refs,
                     ratio=ratio,
                     model=model,
                     resolution=resolution,
+                    duration=duration,
                     on_progress=on_progress,
                 )
             )
@@ -691,15 +734,23 @@ class VinoFlowClient:
                     (start_frame is not None and Path(start_frame).exists())
                     or (end_frame is not None and Path(end_frame).exists())
                 )
-                mode = "frames" if has_frames else "text"
-                frame_ids: dict[str, str] = {}
+                valid_refs = [Path(r) for r in (refs or []) if Path(r).exists()]
                 if has_frames:
+                    mode = "frames"
+                elif valid_refs:
+                    mode = "ingredients"
+                else:
+                    mode = "text"
+
+                frame_ids: dict[str, str] = {}
+                if mode == "frames":
                     # Switch to ingredients first so the upload button is available
                     await flow.select_video_mode(
                         mode="ingredients",
                         model=model,
                         aspect_ratio=ratio,
                         count=1,
+                        duration=duration,
                     )
                     if start_frame is not None and Path(start_frame).exists():
                         if on_progress:
@@ -713,11 +764,18 @@ class VinoFlowClient:
                     model=model,
                     aspect_ratio=ratio,
                     count=1,
+                    duration=duration,
                 )
-                if "start" in frame_ids:
-                    await flow.upload_frame(frame_ids["start"], "start")
-                if "end" in frame_ids:
-                    await flow.upload_frame(frame_ids["end"], "end")
+                if mode == "frames":
+                    if "start" in frame_ids:
+                        await flow.upload_frame(frame_ids["start"], "start")
+                    if "end" in frame_ids:
+                        await flow.upload_frame(frame_ids["end"], "end")
+                elif mode == "ingredients":
+                    for ref_path in valid_refs:
+                        if on_progress:
+                            on_progress(f"Mengunggah Storyboard referensi: {ref_path.name}...")
+                        await flow.upload_media(str(ref_path))
 
                 before = await flow.snapshot_assets()
                 if on_progress:

@@ -177,9 +177,9 @@ def test_vino_agent_runner_google_flow_mode_and_sheets_update(tmp_path: Path) ->
 
     # Use real FFmpeg clips inside the fake Flow generator so merge_video_clips produces a valid MP4
     def _fake_flow_clip(**kwargs: Any) -> Path:
-        start_frame = kwargs["start_frame"]
+        ref = kwargs.get("start_frame") or (kwargs.get("refs") or [None])[0]
         return create_ken_burns_clip(
-            start_frame,
+            ref,
             kwargs["output_path"],
             duration_sec=0.6,
             width=360,
@@ -270,8 +270,9 @@ def test_vino_agent_runner_generates_mandatory_storyboard_via_flow_when_missing(
         return out
 
     def _fake_flow_clip(**kwargs: Any) -> Path:
+        ref = kwargs.get("start_frame") or (kwargs.get("refs") or [None])[0]
         return create_ken_burns_clip(
-            kwargs["start_frame"],
+            ref,
             kwargs["output_path"],
             duration_sec=0.6,
             width=360,

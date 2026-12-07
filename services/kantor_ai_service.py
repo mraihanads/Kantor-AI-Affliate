@@ -228,3 +228,94 @@ class KantorAiService:
             )
         finally:
             self._set_live_status(active=False, agent="vino", task="")
+
+    def run_pipeline_one_by_one(
+        self,
+        *,
+        on_progress: Callable[[str], None] | None = None,
+    ) -> tuple[KantorAgentRunSummary, VinoRunSummary]:
+        """Execute Raka -> Sasa -> Vino (Storyboard + Video) strictly 1 product at a time."""
+        ready, reason = self._google_service.is_ready_for_sync()
+        if not ready:
+            raise GoogleIntegrationError(reason)
+
+        cfg = self._config_service.get_config()
+        if not cfg.gemini_api_key:
+            raise GoogleIntegrationError(
+                "Gemini API key belum diatur. Simpan API key di Pengaturan atau halaman Kantor AI."
+            )
+
+        self.ensure_workspace()
+        sheets_client = self._google_service.manager.sheets_client
+        drive_client = self._google_service.manager.drive_client
+        gemini = GeminiJsonClient(
+            api_key=cfg.gemini_api_key,
+            preferred_model=cfg.gemini_model,
+            logger=self._logger,
+        )
+        raka_sasa_runner = KantorAiAgentRunner(
+            sheets_client=sheets_client,
+            drive_client=drive_client,
+            gemini_client=gemini,
+            logger=self._logger,
+        )
+        vino_runner = VinoAgentRunner(
+            sheets_client=sheets_client,
+            drive_client=drive_client,
+            flow_client=self.get_flow_client(),
+            output_root=cfg.screenshot_dir.parent,
+            logger=self._logger,
+        )
+
+        rows = sheets_client.read_kantor_rows(cfg.google_spreadsheet_id)
+        if len(rows) < 2:
+            return KantorAgentRunSummary(), VinoRunSummary()
+
+        col_map = raka_sasa_runner._build_header_map(rows[0])
+        rs_total = KantorAgentRunSummary()
+        vino_total = VinoRunSummary()
+
+        def _on_agent_status(agent_name: str, msg: str) -> None:
+            self._set_live_status(active=bool(msg), agent=agent_name, task=msg)
+
+        for row_num, raw_row in enumerate(rows[1:], start=2):
+            status = raka_sasa_runner._cell(list(raw_row), col_map, "status").lower()
+            link_video = raka_sasa_runner._cell(list(raw_row), col_map, "link video")
+            if status in ("siap posting", "tayang") or link_video:
+                continue
+
+            if status == "riset":
+                rs_res = raka_sasa_runner.process_pending_rows(
+                    cfg.google_spreadsheet_id,
+                    drive_folder_id=cfg.google_drive_folder_id,
+                    generate_storyboard_image=False,
+                    target_row_num=row_num,
+                    on_progress=on_progress,
+                    on_agent_status=_on_agent_status,
+                )
+                rs_total.total_riset_pending += rs_res.total_riset_pending
+                rs_total.raka_completed += rs_res.raka_completed
+                rs_total.sasa_completed += rs_res.sasa_completed
+                rs_total.errors.extend(rs_res.errors)
+                if rs_res.errors:
+                    # Skip Vino for this row if Raka/Sasa failed; continue to next product
+                    continue
+
+            vino_res = vino_runner.process_pending_rows(
+                cfg.google_spreadsheet_id,
+                drive_folder_id=cfg.google_drive_folder_id,
+                use_google_flow=True,
+                fallback_to_ffmpeg=False,
+                require_storyboard=True,
+                target_row_num=row_num,
+                on_progress=on_progress,
+                on_agent_status=_on_agent_status,
+            )
+            vino_total.total_script_pending += vino_res.total_script_pending
+            vino_total.videos_completed += vino_res.videos_completed
+            vino_total.flow_generated += vino_res.flow_generated
+            vino_total.ffmpeg_fallback_generated += vino_res.ffmpeg_fallback_generated
+            vino_total.errors.extend(vino_res.errors)
+
+        self._set_live_status(active=False, agent="idle", task="")
+        return rs_total, vino_total

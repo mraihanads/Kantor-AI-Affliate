@@ -108,6 +108,7 @@ class VinoAgentRunner:
         drive_folder_id: str,
         flow_available: bool,
         require_storyboard: bool,
+        use_full_grid: bool = True,
         on_progress: Callable[[str], None] | None = None,
     ) -> list[Path]:
         """Ensure a Storyboard image exists (generating via Flow Nano Banana 2 if missing) and return frames."""
@@ -124,7 +125,7 @@ class VinoAgentRunner:
                 sb_path.write_bytes(sb_bytes)
                 with Image.open(sb_path) as sb_img:
                     w, h = sb_img.size
-                if h > 0 and (w / h) >= 1.55:
+                if not use_full_grid and h > 0 and (w / h) >= 1.55:
                     return crop_storyboard_grid(sb_path, frames_dir, prefix=f"{row_id}_scene")
                 return [sb_path]
             except Exception as exc:  # noqa: BLE001
@@ -172,7 +173,7 @@ class VinoAgentRunner:
                     self.logger.warning(f"Upload Storyboard {row_id} ke Drive dilewati: {exc}")
             with Image.open(sb_out) as sb_img:
                 w, h = sb_img.size
-            if h > 0 and (w / h) >= 1.55:
+            if not use_full_grid and h > 0 and (w / h) >= 1.55:
                 return crop_storyboard_grid(sb_out, frames_dir, prefix=f"{row_id}_scene")
             return [sb_out]
 
@@ -192,6 +193,7 @@ class VinoAgentRunner:
         fallback_to_ffmpeg: bool = False,
         require_storyboard: bool = True,
         max_videos: int = 10,
+        target_row_num: int | None = None,
         flow_model: str = "Veo 3.1 - Lite",
         flow_ratio: str = "9:16",
         on_progress: Callable[[str], None] | None = None,
@@ -207,6 +209,8 @@ class VinoAgentRunner:
         col_map = self._build_header_map(rows[0])
         pending: list[tuple[int, list[str], str]] = []
         for idx, raw_row in enumerate(rows[1:], start=2):
+            if target_row_num is not None and idx != target_row_num:
+                continue
             row_vals = list(raw_row)
             status = self._cell(row_vals, col_map, "status").lower()
             if status != "script":
@@ -265,6 +269,7 @@ class VinoAgentRunner:
                         drive_folder_id=drive_folder_id,
                         flow_available=flow_available,
                         require_storyboard=require_storyboard,
+                        use_full_grid=flow_available,
                         on_progress=_emit,
                     )
 
@@ -280,9 +285,10 @@ class VinoAgentRunner:
                                 res = self.flow_client.generate_video_clip(
                                     prompt=scene_prompts[0],
                                     output_path=row_dir / f"{row_id}_flow.mp4",
-                                    start_frame=frames[0],
+                                    refs=[frames[0]],
                                     ratio=flow_ratio,
                                     model=flow_model,
+                                    duration=8,
                                     on_progress=_emit,
                                 )
                                 clips.append(res.output_path)

@@ -41,49 +41,9 @@ class _AgentWorker(QObject):
         self._service = kantor_service
 
     def run(self) -> None:
-        import threading
-
         try:
-            self._service.ensure_workspace()
-            vino_box: dict[str, Any] = {"summary": None, "error": None}
-
-            def _run_vino_parallel() -> None:
-                try:
-                    vino_box["summary"] = self._service.run_vino(
-                        use_google_flow=True,
-                        fallback_to_ffmpeg=False,
-                        on_progress=self.progress.emit,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    vino_box["error"] = exc
-
-            vino_thread = threading.Thread(
-                target=_run_vino_parallel, name="kantor-vino-parallel", daemon=True
-            )
-            vino_thread.start()
-
-            raka_sasa = self._service.run_agents(on_progress=self.progress.emit)
-            vino_thread.join()
-
-            if vino_box["error"] is not None:
-                raise vino_box["error"]
-            vino_first: VinoRunSummary = vino_box["summary"] or VinoRunSummary()
-
-            # Second pass for any new `Script` rows produced by Sasa during the parallel run
-            vino_second = self._service.run_vino(
-                use_google_flow=True,
-                fallback_to_ffmpeg=False,
-                on_progress=self.progress.emit,
-            )
-            vino_total = VinoRunSummary(
-                total_script_pending=vino_first.total_script_pending + vino_second.total_script_pending,
-                videos_completed=vino_first.videos_completed + vino_second.videos_completed,
-                flow_generated=vino_first.flow_generated + vino_second.flow_generated,
-                ffmpeg_fallback_generated=(
-                    vino_first.ffmpeg_fallback_generated + vino_second.ffmpeg_fallback_generated
-                ),
-                skipped_or_remaining=vino_second.skipped_or_remaining,
-                errors=list(vino_first.errors) + list(vino_second.errors),
+            raka_sasa, vino_total = self._service.run_pipeline_one_by_one(
+                on_progress=self.progress.emit
             )
             self.finished.emit((raka_sasa, vino_total))
         except Exception as exc:  # noqa: BLE001

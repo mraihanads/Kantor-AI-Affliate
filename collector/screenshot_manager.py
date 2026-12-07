@@ -163,13 +163,104 @@ class ScreenshotManager:
             except OSError:
                 pass
 
+    @staticmethod
+    def _extract_product_image_url(card_locator: Any) -> str:
+        """Extract the primary product <img> URL from a Shopee product card locator."""
+        try:
+            img_loc = card_locator.locator("img")
+            cnt = img_loc.count()
+            best_url = ""
+            best_area = -1.0
+            for idx in range(min(cnt, 8)):
+                item = img_loc.nth(idx)
+                src = ""
+                try:
+                    src = (item.get_attribute("src") or "").strip()
+                except Exception:
+                    continue
+                if not src or src.startswith("data:"):
+                    continue
+                area = 0.0
+                try:
+                    box = item.bounding_box()
+                    if box:
+                        area = float(box.get("width", 0)) * float(box.get("height", 0))
+                except Exception:
+                    pass
+                # Prefer larger product thumbnails over tiny badge icons (e.g. Mall/Komisi badges)
+                if area > best_area:
+                    best_area = area
+                    best_url = src
+            return best_url
+        except Exception:
+            return ""
+
+    def _try_save_original_image(
+        self,
+        card_locator: Any,
+        page: Any,
+        destination: Path,
+    ) -> bool:
+        """Download the crisp original product image (stripping Shopee `_tn` thumbnail suffix if available)."""
+        import io
+        import urllib.request
+        from PIL import Image
+
+        raw_url = self._extract_product_image_url(card_locator)
+        if not raw_url or not raw_url.lower().startswith("http"):
+            return False
+
+        candidates: list[str] = []
+        # Shopee CDN serves full-resolution image when `_tn` thumbnail suffix is removed
+        if "_tn" in raw_url:
+            candidates.append(raw_url.replace("_tn", ""))
+        candidates.append(raw_url)
+
+        for img_url in candidates:
+            img_bytes: bytes | None = None
+            try:
+                if page is not None and hasattr(page, "request"):
+                    resp = page.request.get(img_url, timeout=10000)
+                    if resp.ok:
+                        img_bytes = resp.body()
+            except Exception:
+                img_bytes = None
+
+            if not img_bytes:
+                try:
+                    req = urllib.request.Request(
+                        img_url,
+                        headers={"User-Agent": "Mozilla/5.0"},
+                    )
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        if getattr(r, "status", 200) == 200:
+                            img_bytes = r.read()
+                except Exception:
+                    img_bytes = None
+
+            if not img_bytes:
+                continue
+
+            try:
+                with Image.open(io.BytesIO(img_bytes)) as im:
+                    w, h = im.size
+                    if w < 100 or h < 100:
+                        continue
+                    im.convert("RGB").save(destination, format="PNG")
+                if self._verify_png_file(destination):
+                    return True
+                self._cleanup_invalid_file(destination)
+            except Exception:
+                self._cleanup_invalid_file(destination)
+        return False
+
     def capture_product(
         self,
         card_locator: Any,
         page: Any,
         keyword: str,
     ) -> ScreenshotResult:
-        """Capture an individual product card screenshot or execute documented viewport clip fallback."""
+        """Save the original HD product image, falling back to card screenshot if unavailable."""
         destination = self.allocate_unique_path(keyword)
         if destination.exists():
             return ScreenshotResult(
@@ -179,7 +270,17 @@ class ScreenshotManager:
                 error_message="Target file screenshot sudah ada; pembatalan demi mencegah overwrite.",
             )
 
-        # Primary: Element-level screenshot of the product card
+        # Primary 1: Download original crisp product image (no blurry card screenshot or UI badges)
+        if card_locator is not None and self._try_save_original_image(card_locator, page, destination):
+            rel_path = self.format_display_path(destination)
+            self.logger.info(f"Original product image saved (HD): {rel_path}")
+            return ScreenshotResult(
+                saved=True,
+                path=rel_path,
+                status="saved",
+            )
+
+        # Primary 2: Element-level screenshot of the product card
         try:
             if card_locator is not None:
                 try:

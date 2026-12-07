@@ -194,7 +194,7 @@ class VinoAgentRunner:
         require_storyboard: bool = True,
         max_videos: int = 10,
         target_row_num: int | None = None,
-        flow_model: str = "Veo 3.1 - Lite",
+        flow_model: str = "Omni 1.2 Flash",
         flow_ratio: str = "9:16",
         on_progress: Callable[[str], None] | None = None,
         on_agent_status: Callable[[str, str], None] | None = None,
@@ -288,7 +288,7 @@ class VinoAgentRunner:
                                     refs=[frames[0]],
                                     ratio=flow_ratio,
                                     model=flow_model,
-                                    duration=8,
+                                    duration=None,
                                     on_progress=_emit,
                                 )
                                 clips.append(res.output_path)

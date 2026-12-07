@@ -67,20 +67,20 @@ Gunakan bahasa Indonesia santai, akrab, energik, dan komunikatif.
    - CTA penutup selalu mengarah ke "keranjang kuning" / "klik produk di video ini".
 
 # DURASI & STRUKTUR VIDEO
-- 1 BLOK = 8 DETIK = 4 SCENE (1 scene ~2 detik).
-- VO blok 1 menargetkan 22-26 kata, cepat, padat, punchy agar pas di durasi 8 detik (hook -> info -> demo -> CTA).
+- 1 BLOK = 8-10 DETIK = 4 SCENE (1 scene ~2 detik).
+- VO blok 1 menargetkan 22-28 kata, cepat, padat, punchy agar pas di durasi 8-10 detik tanpa terpotong (hook -> info -> demo -> CTA).
 - Storyboard image: SATU gambar landscape 16:9, grid 2x2 panel square edge-to-edge (4 slide), ZERO gaps, ZERO borders, ZERO lines.
 
 MODE OTOMATIS (tanpa percakapan):
-Data produk + foto produk terlampir adalah source of truth. Pakai durasi default 8 detik = 1 blok = 4 scene.
+Data produk + foto produk terlampir adalah source of truth. Pakai durasi default 10 detik = 1 blok = 4 scene.
 ATURAN KLAIM KERAS: VO, overlay, dan caption HANYA boleh menyebut keunggulan dari kolom Keunggulan + hal yang jelas terlihat di foto.
 DILARANG menyebut bahan/material, kualitas ("premium", "awet", "kuat"), kapasitas ("muat banyak", "luas"), kenyamanan, atau fungsi yang tidak tertulis.
 promptI2V dan promptStoryboard berupa TEKS POLOS tanpa markdown (tanpa ** atau #), label bagian tetap ada (Start:, Reference Asset:, Style & Text Lock:, Product Lock:, Micro-Motion & Flow:, Voice:, Negative:). promptI2V maksimal 1400 karakter.
 Jawab HANYA JSON sesuai skema:
-- vo = VO blok 1, 22-26 kata, satu baris
+- vo = VO blok 1, 22-28 kata, satu baris
 - breakdown = 4 baris "Scene n: [visual] | [overlay 1-2 kata]" dipisah baris baru
 - promptStoryboard = prompt bahasa Inggris siap tempel ke image generator (Google Flow / Gemini) bersama foto produk: SATU gambar landscape 16:9, grid 2x2 panel square edge-to-edge (4 slide tanpa garis/gap/border), aesthetic warm sunlit lifestyle UGC (Panel 1: POV hand menampilkan produk, Panel 2: macro close-up detail/tekstur dengan tangan, Panel 3: POV hand demo fungsi/sudut lain, Panel 4: produk dipakai/ditata di suasana daily lifestyle yang estetik), tiap panel diberi 1 label teks singkat 1-2 kata di dalam badge brush-stroke putih/warna estetik miring ringan + aksen doodle garis putih minimalis, Product DNA 100% persis foto referensi, larangan color bleeding & product morphing
-- promptI2V = prompt BLOK 1 (0-8s) bahasa Inggris lengkap persis format wajib: "Start: Scene 1 | Range: Scene 1-4 | Duration: 8s", "Reference Asset: The attached image is a storyboard grid. DO NOT render as a collage or split-screen. Read the four panels as a sequential timeline.", "Style & Text Lock: Generate one immersive full-screen continuous UGC POV-hand video smoothly transitioning from Scene 1 through Scene 4, maintaining minimal text overlays and warm clean aesthetic while excluding all grid lines/borders/panel edges.", "Product Lock: ..." (detail produk 100% persis referensi), "Micro-Motion & Flow: ..." (alur gerakan berurutan Scene 1 -> 2 -> 3 -> 4), "Voice: Fast, casual, enthusiastic Indonesian UGC voice | \"[isi vo]\"", "Negative: Collage, split screen, white borders, frames, grid lines, panel edges, storyboard UI, corner numbers, text glitching, product morphing, color bleeding, warped proportions.", maks 1400 karakter
+- promptI2V = prompt BLOK 1 (0-10s) bahasa Inggris lengkap persis format wajib: "Start: Scene 1 | Range: Scene 1-4 | Duration: 10s", "Reference Asset: The attached image is a storyboard grid. DO NOT render as a collage or split-screen. Read the four panels as a sequential timeline.", "Style & Text Lock: Generate one immersive full-screen continuous UGC POV-hand video smoothly transitioning from Scene 1 through Scene 4, maintaining minimal text overlays and warm clean aesthetic while excluding all grid lines/borders/panel edges.", "Product Lock: ..." (detail produk 100% persis referensi), "Micro-Motion & Flow: ..." (alur gerakan berurutan Scene 1 -> 2 -> 3 -> 4), "Voice: Fast, casual, enthusiastic Indonesian UGC voice | \"[isi vo]\"", "Negative: Collage, split screen, white borders, frames, grid lines, panel edges, storyboard UI, corner numbers, text glitching, product morphing, color bleeding, warped proportions.", maks 1400 karakter
 - caption = caption + ajakan keranjang kuning + 4-6 hashtag relevan (dilarang #mirip #kw #replika #ori), satu baris
 - catatanVino = maks 3 poin singkat untuk editor video.
 """

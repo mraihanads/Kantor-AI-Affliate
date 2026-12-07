@@ -95,6 +95,28 @@ class VinoFlowClient:
             )
             configure.IMAGE_MODELS = ["Nano Banana Pro", "Nano Banana 2.1", "Nano Banana 2", "Nano Banana 2 Lite"]
             configure.SEL_MODEL_IMG = {m: m for m in configure.IMAGE_MODELS}
+            configure.VIDEO_MODELS = [
+                "Omni 1.2 Flash",
+                "Omni 1.1 Flash",
+                "Veo 3.1 - Quality",
+                "Veo 3.1 - Fast",
+                "Veo 3.1 - Lite",
+            ]
+            configure.SEL_MODEL_VID = {m: m for m in configure.VIDEO_MODELS}
+
+            _orig_select_model = configure._select_model
+
+            async def _patched_select_model(page: Any, model: str) -> None:
+                try:
+                    await _orig_select_model(page, model)
+                except RuntimeError:
+                    if "omni" in model.lower():
+                        alt = "Omni 1.1 Flash" if "1.2" in model else "Omni 1.2 Flash"
+                        await _orig_select_model(page, alt)
+                    else:
+                        raise
+
+            configure._select_model = _patched_select_model
 
             async def _patcheable_click_option(page: Any, option: tuple[str, str], label: str) -> None:
                 icon, text = option
@@ -216,16 +238,27 @@ class VinoFlowClient:
 
                 await close_overlays(page)
                 tile = page.locator(download._tile_for(asset_id))
+                if await tile.count() == 0 and "/video/" in asset_id:
+                    tile = page.locator("flow-tile-container:has(flow-video-tile)")
+                if await tile.count() == 0:
+                    # Fallback to newest tile on canvas if Angular refreshed the signed URL
+                    tile = page.locator(download.SEL_TILE)
                 if await tile.count() == 0:
                     raise RuntimeError("Could not find that result on Flow's canvas.")
-                await tile.first.scroll_into_view_if_needed()
+                try:
+                    await tile.first.scroll_into_view_if_needed(timeout=8000)
+                except Exception:
+                    pass
                 box = await tile.first.bounding_box()
                 if box:
                     await page.mouse.move(
                         box["x"] + box["width"] / 2,
                         box["y"] + box["height"] / 2,
                     )
-                await tile.first.hover(force=True)
+                try:
+                    await tile.first.hover(force=True, timeout=8000)
+                except Exception:
+                    pass
                 await page.wait_for_timeout(1200)
 
                 menu_sel = (
@@ -236,21 +269,27 @@ class VinoFlowClient:
                 )
                 menu = tile.first.locator(menu_sel)
                 if await menu.count() == 0:
-                    # Try right-clicking the tile directly to open the context menu
-                    await tile.first.click(button="right", force=True)
-                    await page.wait_for_timeout(1000)
-                    if await page.locator(download.SEL_DL_ITEM).count() > 0:
-                        return
                     menu = page.locator(download.SEL_HOTBAR_MENU)
                 if await menu.count() == 0:
+                    try:
+                        await tile.first.click(button="right", force=True, timeout=8000)
+                        await page.wait_for_timeout(1000)
+                        if await page.locator(download.SEL_DL_ITEM).count() > 0:
+                            return
+                    except Exception:
+                        pass
+                if await menu.count() == 0:
                     raise RuntimeError("The result's options menu never appeared on hover.")
-                await menu.first.click(force=True)
+                await menu.first.click(force=True, timeout=8000)
                 await page.wait_for_timeout(1200)
 
             download._open_tile_menu = _patched_open_tile_menu
 
             async def _patched_find_resolution(page: Any, resolution: str) -> Any:
-                order = [resolution] + [r for r in download.RESOLUTIONS if r != resolution]
+                order = [resolution] + [
+                    r for r in ("720p", "1080p", "1K", "2K", "360p", "Original")
+                    if r != resolution
+                ]
                 for res in order:
                     loc = page.locator(f'[role="menuitem"]:has-text("{res}")')
                     for i in range(await loc.count()):
@@ -273,6 +312,49 @@ class VinoFlowClient:
                 return None
 
             download._find_resolution = _patched_find_resolution
+
+            async def _patched_download_asset(
+                asset_id: str, output_path: str, resolution: str = "720p"
+            ) -> str:
+                import shutil
+                from flow_provider.browser import close_overlays, get_page
+
+                page = await get_page()
+                await download._open_tile_menu(page, asset_id)
+
+                dl = page.locator(download.SEL_DL_ITEM)
+                if await dl.count() == 0:
+                    await page.keyboard.press("Escape")
+                    raise RuntimeError("The result's menu has no download option.")
+
+                dest = Path(output_path).resolve()
+                dest.parent.mkdir(parents=True, exist_ok=True)
+
+                # First hover/click Download to see if a resolution submenu opens (don't wrap in 180s wait yet)
+                await dl.first.hover(force=True)
+                await page.wait_for_timeout(800)
+                target = await _patched_find_resolution(page, resolution)
+                if target is not None:
+                    async with page.expect_download(timeout=60_000) as info:
+                        await target.click(force=True)
+                else:
+                    async with page.expect_download(timeout=60_000) as info:
+                        await dl.first.click(force=True)
+                        await page.wait_for_timeout(1200)
+                        target2 = await _patched_find_resolution(page, resolution)
+                        if target2 is not None:
+                            await target2.click(force=True)
+
+                download_obj = await info.value
+                tmp_path = await download_obj.path()
+                if tmp_path is None:
+                    reason = await download_obj.failure()
+                    raise RuntimeError(f"The download failed: {reason}")
+                shutil.copyfile(tmp_path, dest)
+                await close_overlays(page)
+                return str(dest)
+
+            download.download_asset = _patched_download_asset
         except Exception:
             pass
 
@@ -663,7 +745,7 @@ class VinoFlowClient:
         ratio: str = "9:16",
         model: str = "Veo 3.1 - Lite",
         resolution: str = "720p",
-        duration: int | None = 8,
+        duration: int | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> FlowVideoResult:
         """Generate a single video clip in Google Flow and download it to `output_path`."""
@@ -781,18 +863,34 @@ class VinoFlowClient:
                 if on_progress:
                     on_progress(f"Mengirim prompt ke {model} ({ratio})...")
                 await flow.submit_prompt(clean_prompt)
+                await page.wait_for_timeout(4000)
+                # Verify generation actually started (tile rendering > 0 or new asset appeared); if not, retry Start generation once
+                prog = await page.evaluate(
+                    "() => ({running: [...document.querySelectorAll('flow-tile-container')].filter(t => (t.innerText||'').includes('%')).length, total: document.querySelectorAll('flow-tile-container').length})"
+                )
+                if prog.get("running", 0) == 0 and prog.get("total", 0) <= len(before):
+                    submit_btn = page.locator(
+                        'button[aria-label*="Start generation" i], flow-base-prompt-box button:has(mat-icon:has-text("arrow_forward"))'
+                    )
+                    if await submit_btn.count() > 0 and await submit_btn.first.is_visible():
+                        await submit_btn.first.click(force=True)
+                        await page.wait_for_timeout(3000)
 
                 if on_progress:
                     on_progress("Menunggu Google Flow selesai merender video...")
                 fresh = await flow.wait_for_new_assets(
                     before, expected=1, is_video=True, timeout_ms=600_000
                 )
-                if not fresh:
+                video_assets = [
+                    a for a in (fresh or [])
+                    if a.get("kind") == "video" or "/video/" in str(a.get("id", ""))
+                ]
+                if not video_assets:
                     raise GoogleFlowGenerationError(
                         "Google Flow tidak mengembalikan aset video baru."
                     )
 
-                ids = [a["id"] for a in fresh]
+                ids = [a["id"] for a in video_assets]
                 if on_progress:
                     on_progress("Mengunduh hasil video MP4 dari Google Flow...")
                 saved_list = await flow.download_assets(
@@ -802,7 +900,13 @@ class VinoFlowClient:
                     raise GoogleFlowGenerationError(
                         "Gagal mengunduh file video hasil Google Flow."
                     )
-                return Path(saved_list[0]).resolve()
+                saved_file = Path(saved_list[0]).resolve()
+                head = saved_file.read_bytes()[:12]
+                if head.startswith(b"\xff\xd8\xff") or head.startswith(b"\x89PNG"):
+                    raise GoogleFlowGenerationError(
+                        "File yang terunduh ternyata gambar (bukan video MP4)."
+                    )
+                return saved_file
             finally:
                 await flow.shutdown()
 
@@ -895,21 +999,50 @@ class VinoFlowClient:
                     raise GoogleFlowGenerationError(
                         f"{cfg_exc} | PromptBox buttons: {btns}"
                     ) from cfg_exc
+                exclude_ids: set[str] = {a["id"] for a in await flow.snapshot_assets()}
+                min_expected_total = len(exclude_ids) + 1
                 if ref_image is not None and Path(ref_image).exists():
                     if on_progress:
-                        on_progress(f"Mengunggah Foto Produk sebagai referensi Storyboard...")
-                    await flow.upload_media(str(ref_image))
+                        on_progress("Mengunggah Foto Produk sebagai referensi Storyboard...")
+                    uploaded_id = await flow.upload_media(str(ref_image))
+                    if uploaded_id:
+                        exclude_ids.add(uploaded_id)
+                    after_upload = await flow.snapshot_assets()
+                    for a in after_upload:
+                        exclude_ids.add(a["id"])
+                    min_expected_total = max(min_expected_total, len(after_upload) + 1)
 
                 before = await flow.snapshot_assets()
                 if on_progress:
                     on_progress(f"Membuat gambar Storyboard bersih ({model})...")
                 await flow.submit_prompt(clean_prompt)
-                fresh = await flow.wait_for_new_assets(
-                    before, expected=1, is_video=False, timeout_ms=240_000
+                await page.wait_for_timeout(4000)
+                prog = await page.evaluate(
+                    "() => ({running: [...document.querySelectorAll('flow-tile-container')].filter(t => (t.innerText||'').includes('%')).length, total: document.querySelectorAll('flow-tile-container').length})"
                 )
+                if prog.get("running", 0) == 0 and prog.get("total", 0) < min_expected_total:
+                    submit_btn = page.locator(
+                        'button[aria-label*="Start generation" i], flow-base-prompt-box button:has(mat-icon:has-text("arrow_forward"))'
+                    )
+                    if await submit_btn.count() > 0 and await submit_btn.first.is_visible():
+                        await submit_btn.first.click(force=True)
+                        await page.wait_for_timeout(3000)
+
+                # Wait specifically for a newly generated image (never return the uploaded reference image)
+                fresh: list[dict[str, Any]] = []
+                for _ in range(120):
+                    current = await flow.snapshot_assets()
+                    candidates = [
+                        a for a in current
+                        if a.get("id") not in exclude_ids and a.get("ready")
+                    ]
+                    if candidates and len(current) >= min_expected_total:
+                        fresh = candidates[:1]
+                        break
+                    await page.wait_for_timeout(2000)
                 if not fresh:
                     raise GoogleFlowGenerationError(
-                        "Google Flow tidak mengembalikan gambar Storyboard baru."
+                        "Google Flow tidak mengembalikan gambar Storyboard baru (hanya foto referensi)."
                     )
                 ids = [a["id"] for a in fresh]
                 saved_list = await flow.download_assets(
